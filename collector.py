@@ -33,7 +33,6 @@ logging.basicConfig(
 # ==================================================
 
 SOURCES = [
-    
     ("Newsfirst Tamil", "https://www.newsfirst.lk/tamil/latest"),
     ("Tamilwin", "https://tamilwin.com/local-news"),
     ("IBC Tamil", "https://ibctamil.com/"),
@@ -98,8 +97,7 @@ SESSION.mount("https://", adapter)
 SESSION.mount("http://", adapter)
 
 
-# Separate session for translation.
-# No automatic retries.
+# Separate session for translation
 
 TRANSLATION_SESSION = requests.Session()
 TRANSLATION_SESSION.headers.update(HEADERS)
@@ -141,6 +139,7 @@ def detect_language(text):
 
 # ==================================================
 # TRANSLATION REQUEST
+# Tamil and Sinhala only
 # ==================================================
 
 def translate_chunk(text, source_lang, target_lang):
@@ -506,6 +505,7 @@ def get_article_content(url):
 
 # ==================================================
 # SAVE NEWS IN FIRESTORE
+# Tamil and Sinhala fields only
 # ==================================================
 
 def save_news(db, source, title, content, url):
@@ -556,23 +556,21 @@ def save_news(db, source, title, content, url):
 
     fallbacks_before = TRANSLATION_FALLBACKS
 
-    # Translate title
+    # Translate title into Tamil and Sinhala
 
     title_ta = translate_text(
-        title, title_language, "ta"
-    )
-
-    title_en = translate_text(
-        title, title_language, "en"
+        title,
+        title_language,
+        "ta"
     )
 
     title_si = translate_text(
-        title, title_language, "si"
+        title,
+        title_language,
+        "si"
     )
 
-    # Keep full original article.
-    # Translate only the first 900 characters
-    # to prevent excessive API requests.
+    # Translate only first 900 characters of content
 
     content_for_translation = content[
         :MAX_CONTENT_TRANSLATION
@@ -588,25 +586,14 @@ def save_news(db, source, title, content, url):
         "ta"
     )
 
-    content_en = translate_text(
-        content_for_translation,
-        content_language,
-        "en"
-    )
-
     content_si = translate_text(
         content_for_translation,
         content_language,
         "si"
     )
 
-    translation_complete = (
-        TRANSLATION_FALLBACKS == fallbacks_before
-        and not content_was_limited
-        and not TRANSLATION_DISABLED
-    )
-
-    # Store full original text in its original language.
+    # Preserve full original content when source
+    # language is already Tamil or Sinhala.
 
     if content_language == "ta":
         content_ta = content
@@ -614,17 +601,22 @@ def save_news(db, source, title, content, url):
     elif content_language == "si":
         content_si = content
 
-    else:
-        content_en = content
+    translation_complete = (
+        TRANSLATION_FALLBACKS == fallbacks_before
+        and not content_was_limited
+        and not TRANSLATION_DISABLED
+    )
+
+    # Firestore document - no English fields
 
     news_data = {
 
         "title_ta": title_ta,
-        "title_en": title_en,
+
         "title_si": title_si,
 
         "content_ta": content_ta,
-        "content_en": content_en,
+
         "content_si": content_si,
 
         "category": "breaking",
@@ -651,7 +643,7 @@ def save_news(db, source, title, content, url):
     if translation_complete:
 
         logging.info(
-            "Saved with translation complete: %s",
+            "Saved with Tamil and Sinhala translation: %s",
             title
         )
 
