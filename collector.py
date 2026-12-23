@@ -135,6 +135,7 @@ def detect_language(text):
 # TRANSLATION REQUEST
 # ==================================================
 
+
 def translate_chunk(text, source_lang, target_lang):
 
     global LAST_TRANSLATION_TIME
@@ -148,113 +149,77 @@ def translate_chunk(text, source_lang, target_lang):
         TRANSLATION_FALLBACKS += 1
         return text
 
-    cache_key = (
-        source_lang,
-        target_lang,
-        text
-    )
+    cache_key = (source_lang, target_lang, text)
 
     if cache_key in TRANSLATION_CACHE:
         return TRANSLATION_CACHE[cache_key]
 
-    for attempt in range(3):
+    try:
+        elapsed = time.time() - LAST_TRANSLATION_TIME
 
-        try:
+        if elapsed < TRANSLATION_DELAY:
+            time.sleep(TRANSLATION_DELAY - elapsed)
 
-            elapsed = time.time() - LAST_TRANSLATION_TIME
+        params = {
+            "q": text,
+            "langpair": f"{source_lang}|{target_lang}"
+        }
 
-            if elapsed < TRANSLATION_DELAY:
-                time.sleep(
-                    TRANSLATION_DELAY - elapsed
-                )
+        my_memory_email = os.environ.get(
+            "MYMEMORY_EMAIL", ""
+        ).strip()
 
-            params = {
-                "q": text,
-                "langpair": f"{source_lang}|{target_lang}"
-            }
+        if my_memory_email:
+            params["de"] = my_memory_email
 
-            my_memory_email = os.environ.get(
-                "MYMEMORY_EMAIL", ""
-            ).strip()
+        response = SESSION.get(
+            "https://api.mymemory.translated.net/get",
+            params=params,
+            timeout=(5, 15)
+        )
 
-            if my_memory_email:
-                params["de"] = my_memory_email
+        LAST_TRANSLATION_TIME = time.time()
 
-            response = SESSION.get(
-                "https://api.mymemory.translated.net/get",
-                params=params,
-                timeout=30
-            )
-
-            LAST_TRANSLATION_TIME = time.time()
-
-            if response.status_code == 429:
-
-                wait_time = 10 * (attempt + 1)
-
-                logging.warning(
-                    "Translation rate limited. Waiting %s seconds.",
-                    wait_time
-                )
-
-                if attempt < 2:
-                    time.sleep(wait_time)
-                    continue
-
-                logging.error(
-                    "Translation API limit reached. "
-                    "Disabling translation for this run."
-                )
-
-                TRANSLATION_DISABLED = True
-                TRANSLATION_FALLBACKS += 1
-
-                return text
-
-            response.raise_for_status()
-
-            data = response.json()
-
-            translated = data.get(
-                "responseData", {}
-            ).get("translatedText", "")
-
-            translated = BeautifulSoup(
-                translated,
-                "html.parser"
-            ).get_text(" ", strip=True)
-
-            if (
-                translated
-                and data.get("responseStatus") == 200
-            ):
-
-                TRANSLATION_CACHE[cache_key] = translated
-
-                return translated
-
+        if response.status_code == 429:
             logging.warning(
-                "Translation unavailable: %s to %s",
-                source_lang,
-                target_lang
+                "Translation API rate limit reached. "
+                "Disabling translation for this run."
             )
 
+            TRANSLATION_DISABLED = True
             TRANSLATION_FALLBACKS += 1
-
             return text
 
-        except Exception as error:
+        response.raise_for_status()
 
-            logging.warning(
-                "Translation error: %s",
-                error
-            )
+        data = response.json()
 
-            if attempt < 2:
-                time.sleep(5 * (attempt + 1))
+        translated = data.get(
+            "responseData", {}
+        ).get("translatedText", "")
+
+        translated = BeautifulSoup(
+            translated,
+            "html.parser"
+        ).get_text(" ", strip=True)
+
+        if translated and data.get("responseStatus") == 200:
+            TRANSLATION_CACHE[cache_key] = translated
+            return translated
+
+        logging.warning(
+            "Translation unavailable: %s to %s",
+            source_lang,
+            target_lang
+        )
+
+    except Exception as error:
+        logging.warning(
+            "Translation failed; keeping original text: %s",
+            error
+        )
 
     TRANSLATION_FALLBACKS += 1
-
     return text
 
 
