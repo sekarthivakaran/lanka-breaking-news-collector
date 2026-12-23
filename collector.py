@@ -39,7 +39,7 @@ SOURCES = [
     ("Jaffna Zone", "https://jaffnazone.com/"),
     ("Yarlosai", "https://yarlosai.com/"),
     ("Lankadeepa", "https://www.lankadeepa.lk/"),
-    ("Sinhala News", "https://sinhala.news.lk/")
+    ("Sinhala News", "https://sinhala.news.lk/"),
    ("adaderana news", "https://adaderanatamil.lk/categories/breakingnews")
 ]
 
