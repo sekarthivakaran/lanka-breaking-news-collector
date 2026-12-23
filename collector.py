@@ -4,22 +4,33 @@ import json
 import hashlib
 import logging
 import time
+import re
+
 from urllib.parse import urljoin, urlparse, urldefrag
 
 import requests
 import feedparser
 import firebase_admin
+
 from firebase_admin import credentials, firestore
 from bs4 import BeautifulSoup
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+
+# ==================================================
+# LOGGING
+# ==================================================
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(levelname)s:%(message)s"
 )
 
-# --------------------------------
+
+# ==================================================
 # NEWS SOURCES
-# --------------------------------
+# ==================================================
 
 SOURCES = [
     ("Ada Derana Tamil", "https://adaderanatamil.lk/"),
@@ -30,20 +41,71 @@ SOURCES = [
     ("Yarlosai", "https://yarlosai.com/"),
     ("Ada Derana Sinhala", "https://sinhala.adaderana.lk/"),
     ("Lankadeepa", "https://www.lankadeepa.lk/"),
-    ("Sinhala News", "https://sinhala.news.lk/"),
-    ("Hiru News", "https://hirunews.lk/")
+    ("Sinhala News", "https://sinhala.news.lk/")
 ]
+
+
+# Additional URLs for important sources.
+# The collector tries these if the primary URL fails.
+
+SOURCE_ALTERNATES = {
+    "Newsfirst Tamil": [
+        "https://www.newsfirst.lk/tamil/",
+        "https://tamil.newsfirst.lk/"
+    ],
+    "Ada Derana Tamil": [
+        "https://adaderanatamil.lk/"
+    ]
+}
+
+
+PRIORITY_SOURCES = [
+    "Ada Derana Tamil",
+    "Newsfirst Tamil"
+]
+
+
+# ==================================================
+# HTTP SESSION
+# ==================================================
 
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
-    )
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": (
+        "text/html,application/xhtml+xml,"
+        "application/xml;q=0.9,*/*;q=0.8"
+    ),
+    "Accept-Language": "en-US,en;q=0.9,ta;q=0.8,si;q=0.7",
+    "Connection": "keep-alive"
 }
 
-# --------------------------------
+SESSION = requests.Session()
+SESSION.headers.update(HEADERS)
+
+retry_strategy = Retry(
+    total=2,
+    connect=2,
+    read=2,
+    backoff_factor=2,
+    status_forcelist=[500, 502, 503, 504],
+    allowed_methods=["GET"]
+)
+
+adapter = HTTPAdapter(
+    max_retries=retry_strategy
+)
+
+SESSION.mount("https://", adapter)
+SESSION.mount("http://", adapter)
+
+
+# ==================================================
 # TRANSLATION SETTINGS
-# --------------------------------
+# ==================================================
 
 TRANSLATION_DELAY = 2.5
 MAX_TRANSLATION_CHUNK = 450
@@ -55,9 +117,9 @@ TRANSLATION_FALLBACKS = 0
 TRANSLATION_CACHE = {}
 
 
-# --------------------------------
+# ==================================================
 # LANGUAGE DETECTION
-# --------------------------------
+# ==================================================
 
 def detect_language(text):
 
@@ -70,9 +132,9 @@ def detect_language(text):
     return "en"
 
 
-# --------------------------------
+# ==================================================
 # TRANSLATION REQUEST
-# --------------------------------
+# ==================================================
 
 def translate_chunk(text, source_lang, target_lang):
 
@@ -99,6 +161,7 @@ def translate_chunk(text, source_lang, target_lang):
     for attempt in range(3):
 
         try:
+
             elapsed = time.time() - LAST_TRANSLATION_TIME
 
             if elapsed < TRANSLATION_DELAY:
@@ -106,7 +169,7 @@ def translate_chunk(text, source_lang, target_lang):
                     TRANSLATION_DELAY - elapsed
                 )
 
-            translation_params = {
+            params = {
                 "q": text,
                 "langpair": f"{source_lang}|{target_lang}"
             }
@@ -116,12 +179,11 @@ def translate_chunk(text, source_lang, target_lang):
             ).strip()
 
             if my_memory_email:
-                translation_params["de"] = my_memory_email
+                params["de"] = my_memory_email
 
-            response = requests.get(
+            response = SESSION.get(
                 "https://api.mymemory.translated.net/get",
-                params=translation_params,
-                headers=HEADERS,
+                params=params,
                 timeout=30
             )
 
@@ -197,9 +259,9 @@ def translate_chunk(text, source_lang, target_lang):
     return text
 
 
-# --------------------------------
+# ==================================================
 # TRANSLATE LONG TEXT
-# --------------------------------
+# ==================================================
 
 def translate_text(text, source_lang, target_lang):
 
@@ -243,18 +305,18 @@ def translate_text(text, source_lang, target_lang):
 
         if TRANSLATION_DISABLED:
 
-            remaining = chunks[index + 1:]
-
-            translated_chunks.extend(remaining)
+            translated_chunks.extend(
+                chunks[index + 1:]
+            )
 
             break
 
     return " ".join(translated_chunks)
 
 
-# --------------------------------
+# ==================================================
 # FIREBASE
-# --------------------------------
+# ==================================================
 
 def initialize_firebase():
 
@@ -273,9 +335,9 @@ def initialize_firebase():
     return firestore.client()
 
 
-# --------------------------------
+# ==================================================
 # UNIQUE NEWS ID
-# --------------------------------
+# ==================================================
 
 def make_id(url):
 
@@ -284,23 +346,38 @@ def make_id(url):
     ).hexdigest()
 
 
-# --------------------------------
+# ==================================================
 # GET WEBSITE PAGE
-# --------------------------------
+# ==================================================
 
 def get_page(url):
 
     try:
 
-        response = requests.get(
+        response = SESSION.get(
             url,
-            headers=HEADERS,
             timeout=25
         )
 
         response.raise_for_status()
 
         return response.text
+
+    except requests.exceptions.HTTPError as error:
+
+        status = (
+            error.response.status_code
+            if error.response is not None
+            else "Unknown"
+        )
+
+        logging.warning(
+            "Page HTTP error %s: %s",
+            status,
+            url
+        )
+
+        return None
 
     except Exception as error:
 
@@ -313,9 +390,9 @@ def get_page(url):
         return None
 
 
-# --------------------------------
+# ==================================================
 # DISCOVER RSS FEEDS
-# --------------------------------
+# ==================================================
 
 def discover_feeds(home_url, html):
 
@@ -357,9 +434,9 @@ def discover_feeds(home_url, html):
     return list(dict.fromkeys(feeds))
 
 
-# --------------------------------
+# ==================================================
 # GET FULL ARTICLE CONTENT
-# --------------------------------
+# ==================================================
 
 def get_article_content(url):
 
@@ -381,29 +458,59 @@ def get_article_content(url):
         "footer",
         "aside",
         "form",
-        "iframe"
+        "iframe",
+        "noscript"
     ]):
 
         tag.decompose()
 
-    paragraphs = []
+    # Prefer actual article content.
 
-    for paragraph in soup.find_all("p"):
+    article_area = (
+        soup.find("article")
+        or soup.find("main")
+        or soup.body
+        or soup
+    )
+
+    paragraphs = []
+    seen = set()
+
+    for paragraph in article_area.find_all("p"):
 
         text = paragraph.get_text(
             " ",
             strip=True
         )
 
-        if len(text) > 40:
+        if len(text) > 40 and text not in seen:
+
             paragraphs.append(text)
+            seen.add(text)
 
-    return "\n\n".join(paragraphs[:15])
+    content = "\n\n".join(paragraphs[:15])
+
+    # Use meta description if paragraphs are unavailable.
+
+    if len(content) < 80:
+
+        description = soup.find(
+            "meta",
+            attrs={"name": "description"}
+        )
+
+        if description:
+
+            content = description.get(
+                "content", ""
+            ).strip()
+
+    return content
 
 
-# --------------------------------
+# ==================================================
 # SAVE NEWS IN FIRESTORE
-# --------------------------------
+# ==================================================
 
 def save_news(db, source, title, content, url):
 
@@ -412,7 +519,12 @@ def save_news(db, source, title, content, url):
     if not title or not url:
         return False
 
-    title = title.strip()
+    title = re.sub(
+        r"\s+",
+        " ",
+        title
+    ).strip()
+
     content = content.strip()
 
     if len(title) < 5:
@@ -447,8 +559,6 @@ def save_news(db, source, title, content, url):
 
     fallbacks_before = TRANSLATION_FALLBACKS
 
-    # Translate headlines
-
     title_ta = translate_text(
         title, title_language, "ta"
     )
@@ -460,8 +570,6 @@ def save_news(db, source, title, content, url):
     title_si = translate_text(
         title, title_language, "si"
     )
-
-    # Translate article content
 
     content_ta = translate_text(
         content, content_language, "ta"
@@ -525,17 +633,16 @@ def save_news(db, source, title, content, url):
     return True
 
 
-# --------------------------------
+# ==================================================
 # COLLECT RSS NEWS
-# --------------------------------
+# ==================================================
 
 def collect_rss(db, source_name, feed_url):
 
     try:
 
-        response = requests.get(
+        response = SESSION.get(
             feed_url,
-            headers=HEADERS,
             timeout=25
         )
 
@@ -611,9 +718,9 @@ def collect_rss(db, source_name, feed_url):
         return 0
 
 
-# --------------------------------
+# ==================================================
 # COLLECT HTML NEWS
-# --------------------------------
+# ==================================================
 
 def collect_html_news(
     db,
@@ -630,6 +737,7 @@ def collect_html_news(
     base_domain = (
         urlparse(home_url)
         .netloc
+        .lower()
         .replace("www.", "")
     )
 
@@ -640,12 +748,35 @@ def collect_html_news(
         "சமீபத்திய செய்திகள்",
         "செய்தித் தொகுப்பு",
         "மேலும் வாசிக்க",
+        "அதிகம் படித்தவை",
+        "சிறப்பு கட்டுரைகள்",
+        "செய்திகள்",
+        "முகப்பு",
         "latest news",
         "read more",
         "news archive",
+        "most read",
+        "you may also like",
+        "more news",
+        "more esena news",
         "home",
-        "முகப்பு",
-        "செய்திகள்"
+        "entertainment",
+        "horoscope",
+        "இந்த நாள் அன்று"
+    ]
+
+    ignored_paths = [
+        "/category/",
+        "/tag/",
+        "/author/",
+        "/page/",
+        "/feed",
+        "/rss",
+        "/search",
+        "/contact",
+        "/about",
+        "/login",
+        "/register"
     ]
 
     for a in soup.find_all(
@@ -658,13 +789,29 @@ def collect_html_news(
             strip=True
         )
 
-        if len(title) < 15 or len(title) > 250:
+        title = re.sub(
+            r"\s+",
+            " ",
+            title
+        ).strip()
+
+        if len(title) < 15 or len(title) > 200:
             continue
 
+        title_lower = title.lower()
+
         if any(
-            ignored.lower() in title.lower()
+            ignored.lower() in title_lower
             for ignored in ignored_titles
         ):
+            continue
+
+        if "மேலும் வாசிக்க" in title:
+            title = title.replace(
+                "மேலும் வாசிக்க", ""
+            ).strip()
+
+        if len(title) < 15:
             continue
 
         article_url = urljoin(
@@ -679,7 +826,9 @@ def collect_html_news(
         parsed = urlparse(article_url)
 
         article_domain = (
-            parsed.netloc.replace("www.", "")
+            parsed.netloc
+            .lower()
+            .replace("www.", "")
         )
 
         if article_domain != base_domain:
@@ -694,20 +843,6 @@ def collect_html_news(
 
         if not path or path == "/":
             continue
-
-        ignored_paths = [
-            "/category/",
-            "/tag/",
-            "/author/",
-            "/page/",
-            "/feed",
-            "/rss",
-            "/search",
-            "/contact",
-            "/about",
-            "/login",
-            "/register"
-        ]
 
         if any(
             item in path
@@ -731,7 +866,9 @@ def collect_html_news(
             article_url
         )
 
-        if not content:
+        # Reject pages without meaningful article content.
+
+        if len(content) < 80:
             continue
 
         if save_news(
@@ -756,9 +893,9 @@ def collect_html_news(
     return saved
 
 
-# --------------------------------
+# ==================================================
 # COLLECT EACH NEWS WEBSITE
-# --------------------------------
+# ==================================================
 
 def collect_source(
     db,
@@ -771,14 +908,43 @@ def collect_source(
         source_name
     )
 
-    html = get_page(home_url)
+    # Try primary URL and alternate URLs.
+
+    urls = SOURCE_ALTERNATES.get(
+        source_name,
+        [home_url]
+    )
+
+    # Always include the primary URL.
+
+    urls = list(dict.fromkeys(
+        [home_url] + urls
+    ))
 
     total = 0
 
-    if html:
+    for current_url in urls:
+
+        logging.info(
+            "Trying website: %s",
+            current_url
+        )
+
+        html = get_page(current_url)
+
+        if not html:
+
+            logging.warning(
+                "Cannot access URL: %s",
+                current_url
+            )
+
+            continue
+
+        # RSS collection
 
         feeds = discover_feeds(
-            home_url,
+            current_url,
             html
         )
 
@@ -790,31 +956,33 @@ def collect_source(
                 feed_url
             )
 
-        # Use HTML collection if RSS did not save
-        # any new articles.
+        # Priority sources always use HTML too.
+        # Other sources use HTML if RSS finds no new news.
 
-        if total == 0:
+        if (
+            source_name in PRIORITY_SOURCES
+            or total == 0
+        ):
 
             total += collect_html_news(
                 db,
                 source_name,
-                home_url,
+                current_url,
                 html
             )
 
-    else:
-
-        logging.warning(
-            "Cannot access source: %s",
-            source_name
-        )
+    logging.info(
+        "Total collected from %s: %s",
+        source_name,
+        total
+    )
 
     return total
 
 
-# --------------------------------
+# ==================================================
 # MAIN
-# --------------------------------
+# ==================================================
 
 def main():
 
@@ -843,14 +1011,27 @@ def main():
             )
 
     logging.info(
-        "Collection completed. New news: %s",
+        "================================"
+    )
+
+    logging.info(
+        "COLLECTION COMPLETED"
+    )
+
+    logging.info(
+        "New news: %s",
         total
+    )
+
+    logging.info(
+        "================================"
     )
 
     if TRANSLATION_DISABLED:
 
         logging.warning(
-            "Translation was disabled because the API rate limit was reached."
+            "Translation was disabled because "
+            "the API rate limit was reached."
         )
 
     logging.info(
