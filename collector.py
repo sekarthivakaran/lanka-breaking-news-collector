@@ -266,7 +266,7 @@ def get_article_content(url):
 
     article_area = (
         soup.find("article")
-        or soup.find("main")
+        or soup.find("")
         or soup.body
         or soup
     )
@@ -587,7 +587,7 @@ def collect_html_news(
         "html.parser"
     )
 
-    base_domain = (
+    base_do = (
         urlparse(home_url)
         .netloc
         .lower()
@@ -666,13 +666,13 @@ def collect_html_news(
 
         parsed = urlparse(article_url)
 
-        article_domain = (
+        article_do = (
             parsed.netloc
             .lower()
             .replace("www.", "")
         )
 
-        if article_domain != base_domain:
+        if article_do != base_do:
             continue
 
         if article_url in checked:
@@ -796,6 +796,41 @@ def collect_source(
     )
 
     return total
+    def remove_old_sinhala_news(db):
+    deleted = 0
+    batch = db.batch()
+    count = 0
+
+    for doc in db.collection("news").stream():
+        data = doc.to_dict() or {}
+
+        title = str(data.get("title_ta") or "")
+        content = str(data.get("content_ta") or "")
+        title_si = str(data.get("title_si") or "")
+        content_si = str(data.get("content_si") or "")
+
+        texts = [title, content, title_si, content_si]
+
+        has_sinhala = any(
+            "\u0D80" <= char <= "\u0DFF"
+            for value in texts
+            for char in value
+        )
+
+        if has_sinhala or not has_tamil(title):
+            batch.delete(doc.reference)
+            deleted += 1
+            count += 1
+
+        if count >= 400:
+            batch.commit()
+            batch = db.batch()
+            count = 0
+
+    if count:
+        batch.commit()
+
+    logging.info("Deleted old Sinhala/non-Tamil news: %s", deleted)
 
 
 # ==================================================
@@ -805,6 +840,7 @@ def collect_source(
 def main():
 
     db = initialize_firebase()
+    remove_old_sinhala_news(db)
 
     total = 0
 
