@@ -29,7 +29,6 @@ logging.basicConfig(
 
 # ==================================================
 # TAMIL NEWS SOURCES ONLY
-# English / Sinhala sources excluded.
 # ==================================================
 
 SOURCES = [
@@ -89,6 +88,10 @@ def has_tamil(text):
         for char in text
     )
 
+
+# ==================================================
+# CLEAN TEXT
+# ==================================================
 
 def clean_text(text):
 
@@ -266,7 +269,6 @@ def get_article_content(url):
 
     article_area = (
         soup.find("article")
-        or soup.find("")
         or soup.body
         or soup
     )
@@ -324,7 +326,7 @@ def save_news(db, source, title, content, url):
     if len(title) < 5:
         return False
 
-    # Reject English and Sinhala headlines.
+    # Reject non-Tamil headlines.
     if not has_tamil(title):
 
         logging.info(
@@ -335,8 +337,6 @@ def save_news(db, source, title, content, url):
         return False
 
     # Content must contain Tamil.
-    # If article content is unavailable or non-Tamil,
-    # use the Tamil headline instead.
     if not content or not has_tamil(content):
 
         content = title
@@ -359,20 +359,13 @@ def save_news(db, source, title, content, url):
         updates = {}
 
         # Preserve existing timestamp.
-        # Add one only if it is missing.
         if not existing_data.get("timestamp"):
 
             updates["timestamp"] = (
                 firestore.SERVER_TIMESTAMP
             )
 
-            logging.info(
-                "Added missing timestamp: %s",
-                title
-            )
-
-        # Remove old Sinhala fields from documents
-        # that were previously saved in two languages.
+        # Remove old Sinhala fields.
         if "title_si" in existing_data:
 
             updates["title_si"] = (
@@ -389,8 +382,6 @@ def save_news(db, source, title, content, url):
 
             reference.update(updates)
 
-        # A previously saved Tamil article does not
-        # need to be saved again.
         if existing_data.get("title_ta"):
 
             logging.info(
@@ -405,15 +396,10 @@ def save_news(db, source, title, content, url):
             title
         )
 
-    # ==================================================
-    # FIRESTORE DATA - TAMIL ONLY
-    # ==================================================
-
     news_data = {
         "title_ta": title,
         "content_ta": content,
 
-        # Remove old Sinhala fields if present.
         "title_si": firestore.DELETE_FIELD,
         "content_si": firestore.DELETE_FIELD,
 
@@ -431,7 +417,6 @@ def save_news(db, source, title, content, url):
         merge=True
     )
 
-    # Verify Firestore write.
     saved_snapshot = reference.get()
 
     saved_data = (
@@ -467,7 +452,7 @@ def collect_rss(db, source_name, feed_url):
         if response.status_code == 403:
 
             logging.warning(
-                "RSS access denied (403), skipping: %s",
+                "RSS access denied (403): %s",
                 feed_url
             )
 
@@ -504,7 +489,6 @@ def collect_rss(db, source_name, feed_url):
             if not title or not link:
                 continue
 
-            # Only Tamil headlines.
             if not has_tamil(title):
 
                 logging.info(
@@ -643,7 +627,6 @@ def collect_html_news(
         if len(title) < 15 or len(title) > 200:
             continue
 
-        # Only Tamil headlines.
         if not has_tamil(title):
             continue
 
@@ -778,8 +761,6 @@ def collect_source(
             feed_url
         )
 
-    # If RSS did not produce any new news,
-    # try collecting directly from the website.
     if total == 0:
 
         total += collect_html_news(
@@ -796,20 +777,48 @@ def collect_source(
     )
 
     return total
-    def remove_old_sinhala_news(db):
+
+
+# ==================================================
+# REMOVE OLD SINHALA NEWS
+# ==================================================
+
+def remove_old_sinhala_news(db):
+
     deleted = 0
     batch = db.batch()
     count = 0
 
+    logging.info(
+        "Starting old Sinhala news cleanup..."
+    )
+
     for doc in db.collection("news").stream():
+
         data = doc.to_dict() or {}
 
-        title = str(data.get("title_ta") or "")
-        content = str(data.get("content_ta") or "")
-        title_si = str(data.get("title_si") or "")
-        content_si = str(data.get("content_si") or "")
+        title = str(
+            data.get("title_ta") or ""
+        )
 
-        texts = [title, content, title_si, content_si]
+        content = str(
+            data.get("content_ta") or ""
+        )
+
+        title_si = str(
+            data.get("title_si") or ""
+        )
+
+        content_si = str(
+            data.get("content_si") or ""
+        )
+
+        texts = [
+            title,
+            content,
+            title_si,
+            content_si
+        ]
 
         has_sinhala = any(
             "\u0D80" <= char <= "\u0DFF"
@@ -817,20 +826,34 @@ def collect_source(
             for char in value
         )
 
+        # Delete Sinhala or non-Tamil documents.
         if has_sinhala or not has_tamil(title):
+
             batch.delete(doc.reference)
+
             deleted += 1
             count += 1
 
+            logging.info(
+                "Deleting old non-Tamil news: %s",
+                title[:80]
+            )
+
         if count >= 400:
+
             batch.commit()
+
             batch = db.batch()
             count = 0
 
-    if count:
+    if count > 0:
+
         batch.commit()
 
-    logging.info("Deleted old Sinhala/non-Tamil news: %s", deleted)
+    logging.info(
+        "Old Sinhala/non-Tamil news deleted: %s",
+        deleted
+    )
 
 
 # ==================================================
@@ -840,6 +863,8 @@ def collect_source(
 def main():
 
     db = initialize_firebase()
+
+    # Run cleanup once.
     remove_old_sinhala_news(db)
 
     total = 0
