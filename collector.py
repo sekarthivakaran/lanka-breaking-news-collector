@@ -33,27 +33,27 @@ logging.basicConfig(
 # ==================================================
 
 SOURCES = [
-    
+    ("Ada Derana Tamil", "https://adaderanatamil.lk/categories/breakingnews"),
+    ("Newsfirst Tamil", "https://www.newsfirst.lk/tamil/"),
     ("Tamilwin", "https://tamilwin.com/local-news"),
     ("IBC Tamil", "https://ibctamil.com/"),
     ("Jaffna Zone", "https://jaffnazone.com/"),
     ("Yarlosai", "https://yarlosai.com/"),
+    ("Ada Derana Sinhala", "https://sinhala.adaderana.lk/"),
     ("Lankadeepa", "https://www.lankadeepa.lk/"),
-    ("Sinhala News", "https://sinhala.news.lk/"),
-   ("adaderana news", "https://adaderanatamil.lk/categories/breakingnews")
+    ("Sinhala News", "https://sinhala.news.lk/")
 ]
 
 
-# Additional URLs for important sources.
-# The collector tries these if the primary URL fails.
-
 SOURCE_ALTERNATES = {
     "Newsfirst Tamil": [
-        "https://www.newsfirst.lk/tamil/",
-        "https://tamil.newsfirst.lk/"
+        "https://tamil.newsfirst.lk/",
+        "https://www.newsfirst.lk/tamil/"
     ],
+
     "Ada Derana Tamil": [
-        "https://adaderanatamil.lk/"
+        "https://adaderanatamil.lk/",
+        "https://adaderanatamil.lk/categories/breakingnews"
     ]
 }
 
@@ -78,39 +78,48 @@ HEADERS = {
         "text/html,application/xhtml+xml,"
         "application/xml;q=0.9,*/*;q=0.8"
     ),
-    "Accept-Language": "en-US,en;q=0.9,ta;q=0.8,si;q=0.7",
-    "Connection": "keep-alive"
+    "Accept-Language": "en-US,en;q=0.9,ta;q=0.8,si;q=0.7"
 }
 
 SESSION = requests.Session()
 SESSION.headers.update(HEADERS)
 
 retry_strategy = Retry(
-    total=2,
-    connect=2,
-    read=2,
-    backoff_factor=2,
+    total=1,
+    connect=1,
+    read=0,
+    backoff_factor=1,
     status_forcelist=[500, 502, 503, 504],
     allowed_methods=["GET"]
 )
 
-adapter = HTTPAdapter(
-    max_retries=retry_strategy
-)
+adapter = HTTPAdapter(max_retries=retry_strategy)
 
 SESSION.mount("https://", adapter)
 SESSION.mount("http://", adapter)
+
+
+# Separate session for translation.
+# No automatic retries.
+
+TRANSLATION_SESSION = requests.Session()
+TRANSLATION_SESSION.headers.update(HEADERS)
 
 
 # ==================================================
 # TRANSLATION SETTINGS
 # ==================================================
 
-TRANSLATION_DELAY = 2.5
+TRANSLATION_DELAY = 1.2
+
 MAX_TRANSLATION_CHUNK = 450
 
+MAX_CONTENT_TRANSLATION = 900
+
 LAST_TRANSLATION_TIME = 0
+
 TRANSLATION_DISABLED = False
+
 TRANSLATION_FALLBACKS = 0
 
 TRANSLATION_CACHE = {}
@@ -135,7 +144,6 @@ def detect_language(text):
 # TRANSLATION REQUEST
 # ==================================================
 
-
 def translate_chunk(text, source_lang, target_lang):
 
     global LAST_TRANSLATION_TIME
@@ -149,12 +157,17 @@ def translate_chunk(text, source_lang, target_lang):
         TRANSLATION_FALLBACKS += 1
         return text
 
-    cache_key = (source_lang, target_lang, text)
+    cache_key = (
+        source_lang,
+        target_lang,
+        text
+    )
 
     if cache_key in TRANSLATION_CACHE:
         return TRANSLATION_CACHE[cache_key]
 
     try:
+
         elapsed = time.time() - LAST_TRANSLATION_TIME
 
         if elapsed < TRANSLATION_DELAY:
@@ -172,15 +185,22 @@ def translate_chunk(text, source_lang, target_lang):
         if my_memory_email:
             params["de"] = my_memory_email
 
-        response = SESSION.get(
+        logging.info(
+            "Translation request: %s -> %s",
+            source_lang,
+            target_lang
+        )
+
+        response = TRANSLATION_SESSION.get(
             "https://api.mymemory.translated.net/get",
             params=params,
-            timeout=(5, 15)
+            timeout=(4, 10)
         )
 
         LAST_TRANSLATION_TIME = time.time()
 
         if response.status_code == 429:
+
             logging.warning(
                 "Translation API rate limit reached. "
                 "Disabling translation for this run."
@@ -188,6 +208,7 @@ def translate_chunk(text, source_lang, target_lang):
 
             TRANSLATION_DISABLED = True
             TRANSLATION_FALLBACKS += 1
+
             return text
 
         response.raise_for_status()
@@ -203,23 +224,38 @@ def translate_chunk(text, source_lang, target_lang):
             "html.parser"
         ).get_text(" ", strip=True)
 
-        if translated and data.get("responseStatus") == 200:
+        if (
+            translated
+            and data.get("responseStatus") == 200
+        ):
+
             TRANSLATION_CACHE[cache_key] = translated
+
             return translated
 
         logging.warning(
-            "Translation unavailable: %s to %s",
+            "Translation unavailable: %s -> %s",
+            source_lang,
+            target_lang
+        )
+
+    except requests.exceptions.Timeout:
+
+        logging.warning(
+            "Translation timeout: %s -> %s",
             source_lang,
             target_lang
         )
 
     except Exception as error:
+
         logging.warning(
-            "Translation failed; keeping original text: %s",
+            "Translation failed: %s",
             error
         )
 
     TRANSLATION_FALLBACKS += 1
+
     return text
 
 
@@ -235,6 +271,7 @@ def translate_text(text, source_lang, target_lang):
     words = text.split()
 
     chunks = []
+
     current = ""
 
     for word in words:
@@ -320,7 +357,7 @@ def get_page(url):
 
         response = SESSION.get(
             url,
-            timeout=25
+            timeout=(5, 15)
         )
 
         response.raise_for_status()
@@ -378,7 +415,6 @@ def discover_feeds(home_url, html):
             href = link.get("href")
 
             if href:
-
                 feeds.append(
                     urljoin(home_url, href)
                 )
@@ -428,8 +464,6 @@ def get_article_content(url):
 
         tag.decompose()
 
-    # Prefer actual article content.
-
     article_area = (
         soup.find("article")
         or soup.find("main")
@@ -438,6 +472,7 @@ def get_article_content(url):
     )
 
     paragraphs = []
+
     seen = set()
 
     for paragraph in article_area.find_all("p"):
@@ -452,9 +487,7 @@ def get_article_content(url):
             paragraphs.append(text)
             seen.add(text)
 
-    content = "\n\n".join(paragraphs[:15])
-
-    # Use meta description if paragraphs are unavailable.
+    content = "\n\n".join(paragraphs[:10])
 
     if len(content) < 80:
 
@@ -514,6 +547,7 @@ def save_news(db, source, title, content, url):
         content = title
 
     title_language = detect_language(title)
+
     content_language = detect_language(content)
 
     logging.info(
@@ -522,6 +556,8 @@ def save_news(db, source, title, content, url):
     )
 
     fallbacks_before = TRANSLATION_FALLBACKS
+
+    # Translate title
 
     title_ta = translate_text(
         title, title_language, "ta"
@@ -535,21 +571,52 @@ def save_news(db, source, title, content, url):
         title, title_language, "si"
     )
 
+    # Keep full original article.
+    # Translate only the first 900 characters
+    # to prevent excessive API requests.
+
+    content_for_translation = content[
+        :MAX_CONTENT_TRANSLATION
+    ]
+
+    content_was_limited = (
+        len(content) > MAX_CONTENT_TRANSLATION
+    )
+
     content_ta = translate_text(
-        content, content_language, "ta"
+        content_for_translation,
+        content_language,
+        "ta"
     )
 
     content_en = translate_text(
-        content, content_language, "en"
+        content_for_translation,
+        content_language,
+        "en"
     )
 
     content_si = translate_text(
-        content, content_language, "si"
+        content_for_translation,
+        content_language,
+        "si"
     )
 
     translation_complete = (
         TRANSLATION_FALLBACKS == fallbacks_before
+        and not content_was_limited
+        and not TRANSLATION_DISABLED
     )
+
+    # Store full original text in its original language.
+
+    if content_language == "ta":
+        content_ta = content
+
+    elif content_language == "si":
+        content_si = content
+
+    else:
+        content_en = content
 
     news_data = {
 
@@ -562,9 +629,11 @@ def save_news(db, source, title, content, url):
         "content_si": content_si,
 
         "category": "breaking",
+
         "province": "All Provinces",
 
         "source_name": source,
+
         "source_url": url,
 
         "active": True,
@@ -590,7 +659,7 @@ def save_news(db, source, title, content, url):
     else:
 
         logging.warning(
-            "Saved with translation fallback: %s",
+            "Saved with partial translation: %s",
             title
         )
 
@@ -607,7 +676,7 @@ def collect_rss(db, source_name, feed_url):
 
         response = SESSION.get(
             feed_url,
-            timeout=25
+            timeout=(5, 15)
         )
 
         response.raise_for_status()
@@ -627,7 +696,7 @@ def collect_rss(db, source_name, feed_url):
 
         count = 0
 
-        for entry in feed.entries[:20]:
+        for entry in feed.entries[:10]:
 
             title = entry.get(
                 "title", ""
@@ -706,6 +775,7 @@ def collect_html_news(
     )
 
     saved = 0
+
     checked = set()
 
     ignored_titles = [
@@ -722,7 +792,6 @@ def collect_html_news(
         "most read",
         "you may also like",
         "more news",
-        "more esena news",
         "home",
         "entertainment",
         "horoscope",
@@ -768,14 +837,6 @@ def collect_html_news(
             ignored.lower() in title_lower
             for ignored in ignored_titles
         ):
-            continue
-
-        if "மேலும் வாசிக்க" in title:
-            title = title.replace(
-                "மேலும் வாசிக்க", ""
-            ).strip()
-
-        if len(title) < 15:
             continue
 
         article_url = urljoin(
@@ -830,8 +891,6 @@ def collect_html_news(
             article_url
         )
 
-        # Reject pages without meaningful article content.
-
         if len(content) < 80:
             continue
 
@@ -845,7 +904,7 @@ def collect_html_news(
 
             saved += 1
 
-        if saved >= 15:
+        if saved >= 8:
             break
 
     logging.info(
@@ -872,14 +931,10 @@ def collect_source(
         source_name
     )
 
-    # Try primary URL and alternate URLs.
-
     urls = SOURCE_ALTERNATES.get(
         source_name,
         [home_url]
     )
-
-    # Always include the primary URL.
 
     urls = list(dict.fromkeys(
         [home_url] + urls
@@ -905,8 +960,6 @@ def collect_source(
 
             continue
 
-        # RSS collection
-
         feeds = discover_feeds(
             current_url,
             html
@@ -919,9 +972,6 @@ def collect_source(
                 source_name,
                 feed_url
             )
-
-        # Priority sources always use HTML too.
-        # Other sources use HTML if RSS finds no new news.
 
         if (
             source_name in PRIORITY_SOURCES
@@ -949,6 +999,9 @@ def collect_source(
 # ==================================================
 
 def main():
+
+    global TRANSLATION_DISABLED
+    global TRANSLATION_FALLBACKS
 
     db = initialize_firebase()
 
@@ -994,8 +1047,7 @@ def main():
     if TRANSLATION_DISABLED:
 
         logging.warning(
-            "Translation was disabled because "
-            "the API rate limit was reached."
+            "Translation disabled because API rate limit was reached."
         )
 
     logging.info(
