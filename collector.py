@@ -32,7 +32,7 @@ logging.basicConfig(
 # ==================================================
 
 SOURCES = [
-    ("Newsfirst Tamil", "https://www.newsfirst.lk/tamil/latest"),
+   
     ("Tamilwin", "https://tamilwin.com/local-news"),
     ("IBC Tamil", "https://ibctamil.com/"),
     ("Jaffna Zone", "https://jaffnazone.com/"),
