@@ -1,3 +1,4 @@
+
 import os
 import json
 import hashlib
@@ -76,7 +77,6 @@ adapter = HTTPAdapter(max_retries=retry_strategy)
 SESSION.mount("https://", adapter)
 SESSION.mount("http://", adapter)
 
-# Separate session for translation requests.
 TRANSLATION_SESSION = requests.Session()
 TRANSLATION_SESSION.headers.update(HEADERS)
 
@@ -107,8 +107,6 @@ def detect_language(text):
     if any("\u0D80" <= char <= "\u0DFF" for char in text):
         return "si"
 
-    # English or another unsupported source language.
-    # It will be translated into Tamil and Sinhala.
     return "en"
 
 
@@ -242,7 +240,6 @@ def translate_chunk(text, source_lang, target_lang):
 
     TRANSLATION_FALLBACKS += 1
 
-    # Do not save untranslated English in Tamil/Sinhala fields.
     return ""
 
 
@@ -525,22 +522,24 @@ def save_news(db, source, title, content, url):
         )
 
         # Complete documents are skipped.
-        # Partial documents are retried on the next collector run.
+        # Add timestamp if an old document does not have one.
         if existing_status != "partial":
 
             logging.info(
                 "Already exists: %s",
                 title
             )
-            if not existing_data.get("timestamp"):
-    reference.update({
-        "timestamp": firestore.SERVER_TIMESTAMP
-    })
 
-    logging.info(
-        "Added missing timestamp: %s",
-        title
-    )
+            if not existing_data.get("timestamp"):
+
+                reference.update({
+                    "timestamp": firestore.SERVER_TIMESTAMP
+                })
+
+                logging.info(
+                    "Added missing timestamp: %s",
+                    title
+                )
 
             return False
 
@@ -578,7 +577,6 @@ def save_news(db, source, title, content, url):
         "si"
     )
 
-    # Preserve original title in its original language.
     if title_language == "ta":
         title_ta = title
 
@@ -609,7 +607,6 @@ def save_news(db, source, title, content, url):
         "si"
     )
 
-    # Preserve full original Tamil/Sinhala article content.
     if content_language == "ta":
         content_ta = content
 
@@ -636,7 +633,6 @@ def save_news(db, source, title, content, url):
 
     # --------------------------------------------------
     # FIRESTORE DATA
-    # English translation fields are not stored.
     # --------------------------------------------------
 
     news_data = {
@@ -660,6 +656,15 @@ def save_news(db, source, title, content, url):
     reference.set(
         news_data,
         merge=True
+    )
+
+    # Verify that Firestore saved the timestamp.
+    saved_snapshot = reference.get()
+    saved_data = saved_snapshot.to_dict() or {}
+
+    logging.info(
+        "Saved timestamp value: %s",
+        saved_data.get("timestamp")
     )
 
     if translation_complete:
@@ -997,8 +1002,6 @@ def collect_source(
             feed_url
         )
 
-    # Keep the original behaviour:
-    # use HTML collection if RSS did not add any news.
     if total == 0:
 
         total += collect_html_news(
