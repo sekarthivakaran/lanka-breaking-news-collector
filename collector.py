@@ -231,7 +231,7 @@ def translate_text(text, source_lang, target_lang):
 
     translated_chunks = []
 
-    for chunk in chunks:
+    for index, chunk in enumerate(chunks):
 
         translated = translate_chunk(
             chunk,
@@ -243,7 +243,7 @@ def translate_text(text, source_lang, target_lang):
 
         if TRANSLATION_DISABLED:
 
-            remaining = chunks[len(translated_chunks):]
+            remaining = chunks[index + 1:]
 
             translated_chunks.extend(remaining)
 
@@ -447,7 +447,7 @@ def save_news(db, source, title, content, url):
 
     fallbacks_before = TRANSLATION_FALLBACKS
 
-    # Translate headlines.
+    # Translate headlines
 
     title_ta = translate_text(
         title, title_language, "ta"
@@ -461,7 +461,7 @@ def save_news(db, source, title, content, url):
         title, title_language, "si"
     )
 
-    # Translate article content.
+    # Translate article content
 
     content_ta = translate_text(
         content, content_language, "ta"
@@ -789,6 +789,9 @@ def collect_source(
                 source_name,
                 feed_url
             )
+
+        # Use HTML collection if RSS did not save
+        # any new articles.
 
         if total == 0:
 
