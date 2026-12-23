@@ -17,6 +17,10 @@ logging.basicConfig(
     format="%(levelname)s:%(message)s"
 )
 
+# --------------------------------
+# NEWS SOURCES
+# --------------------------------
+
 SOURCES = [
     ("Ada Derana Tamil", "https://adaderanatamil.lk/"),
     ("Newsfirst Tamil", "https://tamil.newsfirst.lk/"),
@@ -37,12 +41,25 @@ HEADERS = {
     )
 }
 
+# --------------------------------
+# TRANSLATION SETTINGS
+# --------------------------------
+
+TRANSLATION_DELAY = 2.5
+MAX_TRANSLATION_CHUNK = 450
+
+LAST_TRANSLATION_TIME = 0
+TRANSLATION_DISABLED = False
+TRANSLATION_FALLBACKS = 0
+
+TRANSLATION_CACHE = {}
 
 # --------------------------------
 # LANGUAGE DETECTION
 # --------------------------------
 
 def detect_language(text):
+
     if any("\u0B80" <= char <= "\u0BFF" for char in text):
         return "ta"
 
@@ -53,65 +70,144 @@ def detect_language(text):
 
 
 # --------------------------------
-# TRANSLATION
+# TRANSLATION REQUEST
 # --------------------------------
 
 def translate_chunk(text, source_lang, target_lang):
+
+    global LAST_TRANSLATION_TIME
+    global TRANSLATION_DISABLED
+    global TRANSLATION_FALLBACKS
+
     if not text or source_lang == target_lang:
         return text
 
-    try:
-        response = requests.get(
-            "https://api.mymemory.translated.net/get",
-            params={
-                "q": text,
-                "langpair": f"{source_lang}|{target_lang}"
-            },
-            headers=HEADERS,
-            timeout=30
-        )
+    if TRANSLATION_DISABLED:
+        TRANSLATION_FALLBACKS += 1
+        return text
 
-        response.raise_for_status()
-        data = response.json()
+    cache_key = (
+        source_lang,
+        target_lang,
+        text
+    )
 
-        translated = data.get(
-            "responseData", {}
-        ).get("translatedText", "")
+    if cache_key in TRANSLATION_CACHE:
+        return TRANSLATION_CACHE[cache_key]
 
-        if (
-            translated
-            and data.get("responseStatus") == 200
-        ):
-            return translated
+    for attempt in range(3):
 
-        logging.warning(
-            "Translation unavailable: %s to %s",
-            source_lang,
-            target_lang
-        )
+        try:
 
-    except Exception as error:
-        logging.warning("Translation error: %s", error)
+            elapsed = time.time() - LAST_TRANSLATION_TIME
+
+            if elapsed < TRANSLATION_DELAY:
+                time.sleep(
+                    TRANSLATION_DELAY - elapsed
+                )
+
+            response = requests.get(
+                "https://api.mymemory.translated.net/get",
+                params={
+                    "q": text,
+                    "langpair": f"{source_lang}|{target_lang}"
+                },
+                headers=HEADERS,
+                timeout=30
+            )
+
+            LAST_TRANSLATION_TIME = time.time()
+
+            if response.status_code == 429:
+
+                wait_time = 10 * (attempt + 1)
+
+                logging.warning(
+                    "Translation rate limited. Waiting %s seconds.",
+                    wait_time
+                )
+
+                if attempt < 2:
+                    time.sleep(wait_time)
+                    continue
+
+                logging.error(
+                    "Translation API limit reached. "
+                    "Disabling translation for this run."
+                )
+
+                TRANSLATION_DISABLED = True
+                TRANSLATION_FALLBACKS += 1
+
+                return text
+
+            response.raise_for_status()
+
+            data = response.json()
+
+            translated = data.get(
+                "responseData", {}
+            ).get("translatedText", "")
+
+            if (
+                translated
+                and data.get("responseStatus") == 200
+            ):
+
+                TRANSLATION_CACHE[cache_key] = translated
+
+                return translated
+
+            logging.warning(
+                "Translation unavailable: %s to %s",
+                source_lang,
+                target_lang
+            )
+
+            TRANSLATION_FALLBACKS += 1
+
+            return text
+
+        except Exception as error:
+
+            logging.warning(
+                "Translation error: %s",
+                error
+            )
+
+            if attempt < 2:
+                time.sleep(5 * (attempt + 1))
+
+    TRANSLATION_FALLBACKS += 1
 
     return text
 
 
+# --------------------------------
+# TRANSLATE LONG TEXT
+# --------------------------------
+
 def translate_text(text, source_lang, target_lang):
+
     if not text or source_lang == target_lang:
         return text
 
-    # MyMemory request size is limited.
-    # Split longer text into smaller word-based chunks.
     words = text.split()
+
     chunks = []
     current = ""
 
     for word in words:
-        if len(current) + len(word) + 1 > 450:
+
+        if len(current) + len(word) + 1 > MAX_TRANSLATION_CHUNK:
+
             if current:
                 chunks.append(current)
+
             current = word
+
         else:
+
             current = (
                 current + " " + word
             ).strip()
@@ -122,15 +218,20 @@ def translate_text(text, source_lang, target_lang):
     translated_chunks = []
 
     for chunk in chunks:
-        translated_chunks.append(
-            translate_chunk(
-                chunk,
-                source_lang,
-                target_lang
-            )
+
+        translated = translate_chunk(
+            chunk,
+            source_lang,
+            target_lang
         )
 
-        time.sleep(0.3)
+        translated_chunks.append(translated)
+
+        if TRANSLATION_DISABLED:
+            # Preserve all remaining original text.
+            remaining = chunks[len(translated_chunks):]
+            translated_chunks.extend(remaining)
+            break
 
     return " ".join(translated_chunks)
 
@@ -140,11 +241,16 @@ def translate_text(text, source_lang, target_lang):
 # --------------------------------
 
 def initialize_firebase():
+
     if not firebase_admin._apps:
+
         key = os.environ["FIREBASE_SERVICE_ACCOUNT"]
+
         service_account = json.loads(key)
 
-        cred = credentials.Certificate(service_account)
+        cred = credentials.Certificate(
+            service_account
+        )
 
         firebase_admin.initialize_app(cred)
 
@@ -156,6 +262,7 @@ def initialize_firebase():
 # --------------------------------
 
 def make_id(url):
+
     return hashlib.sha256(
         url.encode("utf-8")
     ).hexdigest()
@@ -166,7 +273,9 @@ def make_id(url):
 # --------------------------------
 
 def get_page(url):
+
     try:
+
         response = requests.get(
             url,
             headers=HEADERS,
@@ -178,6 +287,7 @@ def get_page(url):
         return response.text
 
     except Exception as error:
+
         logging.warning(
             "Page error %s: %s",
             url,
@@ -192,6 +302,7 @@ def get_page(url):
 # --------------------------------
 
 def discover_feeds(home_url, html):
+
     soup = BeautifulSoup(
         html,
         "html.parser"
@@ -200,12 +311,17 @@ def discover_feeds(home_url, html):
     feeds = []
 
     for link in soup.find_all("link"):
-        feed_type = link.get("type", "").lower()
+
+        feed_type = link.get(
+            "type", ""
+        ).lower()
 
         if "rss" in feed_type or "atom" in feed_type:
+
             href = link.get("href")
 
             if href:
+
                 feeds.append(
                     urljoin(home_url, href)
                 )
@@ -230,6 +346,7 @@ def discover_feeds(home_url, html):
 # --------------------------------
 
 def get_article_content(url):
+
     html = get_page(url)
 
     if not html:
@@ -250,11 +367,13 @@ def get_article_content(url):
         "form",
         "iframe"
     ]):
+
         tag.decompose()
 
     paragraphs = []
 
     for paragraph in soup.find_all("p"):
+
         text = paragraph.get_text(
             " ",
             strip=True
@@ -271,6 +390,8 @@ def get_article_content(url):
 # --------------------------------
 
 def save_news(db, source, title, content, url):
+
+    global TRANSLATION_FALLBACKS
 
     if not title or not url:
         return False
@@ -289,16 +410,17 @@ def save_news(db, source, title, content, url):
     )
 
     if reference.get().exists:
+
         logging.info(
             "Already exists: %s",
             title
         )
+
         return False
 
     if not content:
         content = title
 
-    # Detect title and content language separately.
     title_language = detect_language(title)
     content_language = detect_language(content)
 
@@ -307,7 +429,10 @@ def save_news(db, source, title, content, url):
         title
     )
 
+    fallbacks_before = TRANSLATION_FALLBACKS
+
     # Translate headlines.
+
     title_ta = translate_text(
         title, title_language, "ta"
     )
@@ -321,6 +446,7 @@ def save_news(db, source, title, content, url):
     )
 
     # Translate article content.
+
     content_ta = translate_text(
         content, content_language, "ta"
     )
@@ -333,7 +459,12 @@ def save_news(db, source, title, content, url):
         content, content_language, "si"
     )
 
+    translation_complete = (
+        TRANSLATION_FALLBACKS == fallbacks_before
+    )
+
     news_data = {
+
         "title_ta": title_ta,
         "title_en": title_en,
         "title_si": title_si,
@@ -350,15 +481,30 @@ def save_news(db, source, title, content, url):
 
         "active": True,
 
+        "translation_status": (
+            "complete"
+            if translation_complete
+            else "partial"
+        ),
+
         "timestamp": firestore.SERVER_TIMESTAMP
     }
 
     reference.set(news_data)
 
-    logging.info(
-        "Saved in 3 languages: %s",
-        title
-    )
+    if translation_complete:
+
+        logging.info(
+            "Saved with translation complete: %s",
+            title
+        )
+
+    else:
+
+        logging.warning(
+            "Saved with translation fallback: %s",
+            title
+        )
 
     return True
 
@@ -370,6 +516,7 @@ def save_news(db, source, title, content, url):
 def collect_rss(db, source_name, feed_url):
 
     try:
+
         response = requests.get(
             feed_url,
             headers=HEADERS,
@@ -383,10 +530,12 @@ def collect_rss(db, source_name, feed_url):
         )
 
         if not feed.entries:
+
             logging.warning(
                 "No RSS entries: %s",
                 feed_url
             )
+
             return 0
 
         count = 0
@@ -424,6 +573,7 @@ def collect_rss(db, source_name, feed_url):
                 content,
                 link
             ):
+
                 count += 1
 
         logging.info(
@@ -470,6 +620,18 @@ def collect_html_news(
     saved = 0
     checked = set()
 
+    ignored_titles = [
+        "சமீபத்திய செய்திகள்",
+        "செய்தித் தொகுப்பு",
+        "மேலும் வாசிக்க",
+        "latest news",
+        "read more",
+        "news archive",
+        "home",
+        "முகப்பு",
+        "செய்திகள்"
+    ]
+
     for a in soup.find_all(
         "a",
         href=True
@@ -480,6 +642,15 @@ def collect_html_news(
             strip=True
         )
 
+        if len(title) < 15 or len(title) > 250:
+            continue
+
+        if any(
+            ignored.lower() in title.lower()
+            for ignored in ignored_titles
+        ):
+            continue
+
         article_url = urljoin(
             home_url,
             a["href"]
@@ -488,9 +659,6 @@ def collect_html_news(
         article_url = urldefrag(
             article_url
         )[0]
-
-        if len(title) < 15 or len(title) > 250:
-            continue
 
         parsed = urlparse(article_url)
 
@@ -557,6 +725,7 @@ def collect_html_news(
             content,
             article_url
         ):
+
             saved += 1
 
         if saved >= 15:
@@ -605,8 +774,6 @@ def collect_source(
                 feed_url
             )
 
-        # If RSS finds no new news,
-        # try collecting from HTML.
         if total == 0:
 
             total += collect_html_news(
@@ -659,6 +826,17 @@ def main():
     logging.info(
         "Collection completed. New news: %s",
         total
+    )
+
+    if TRANSLATION_DISABLED:
+
+        logging.warning(
+            "Translation was disabled because the API rate limit was reached."
+        )
+
+    logging.info(
+        "Translation fallbacks: %s",
+        TRANSLATION_FALLBACKS
     )
 
 
