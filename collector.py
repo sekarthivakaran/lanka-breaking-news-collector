@@ -532,6 +532,15 @@ def save_news(db, source, title, content, url):
                 "Already exists: %s",
                 title
             )
+            if not existing_data.get("timestamp"):
+    reference.update({
+        "timestamp": firestore.SERVER_TIMESTAMP
+    })
+
+    logging.info(
+        "Added missing timestamp: %s",
+        title
+    )
 
             return False
 
