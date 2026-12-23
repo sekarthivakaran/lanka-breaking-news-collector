@@ -29,35 +29,16 @@ logging.basicConfig(
 
 # ==================================================
 # NEWS SOURCES
+# Newsfirst and Ada Derana are intentionally excluded.
 # ==================================================
 
 SOURCES = [
-   
     ("Tamilwin", "https://tamilwin.com/local-news"),
     ("IBC Tamil", "https://ibctamil.com/"),
     ("Jaffna Zone", "https://jaffnazone.com/"),
     ("Yarlosai", "https://yarlosai.com/"),
     ("Lankadeepa", "https://www.lankadeepa.lk/"),
     ("Sinhala News", "https://sinhala.news.lk/")
-]
-
-
-SOURCE_ALTERNATES = {
-    "Newsfirst Tamil": [
-        "https://tamil.newsfirst.lk/",
-        "https://www.newsfirst.lk/tamil/"
-    ],
-
-    "Ada Derana Tamil": [
-        "https://adaderanatamil.lk/",
-        "https://adaderanatamil.lk/categories/breakingnews"
-    ]
-}
-
-
-PRIORITY_SOURCES = [
-    "Ada Derana Tamil",
-    "Newsfirst Tamil"
 ]
 
 
@@ -78,10 +59,8 @@ HEADERS = {
     "Accept-Language": "ta,si,en;q=0.8"
 }
 
-
 SESSION = requests.Session()
 SESSION.headers.update(HEADERS)
-
 
 retry_strategy = Retry(
     total=1,
@@ -92,15 +71,12 @@ retry_strategy = Retry(
     allowed_methods=["GET"]
 )
 
-
 adapter = HTTPAdapter(max_retries=retry_strategy)
 
 SESSION.mount("https://", adapter)
 SESSION.mount("http://", adapter)
 
-
-# Separate session for translation
-
+# Separate session for translation requests.
 TRANSLATION_SESSION = requests.Session()
 TRANSLATION_SESSION.headers.update(HEADERS)
 
@@ -109,18 +85,13 @@ TRANSLATION_SESSION.headers.update(HEADERS)
 # TRANSLATION SETTINGS
 # ==================================================
 
-TRANSLATION_DELAY = 1.2
-
+TRANSLATION_DELAY = 2.0
 MAX_TRANSLATION_CHUNK = 450
-
 MAX_CONTENT_TRANSLATION = 900
 
 LAST_TRANSLATION_TIME = 0
-
 TRANSLATION_DISABLED = False
-
 TRANSLATION_FALLBACKS = 0
-
 TRANSLATION_CACHE = {}
 
 
@@ -136,10 +107,20 @@ def detect_language(text):
     if any("\u0D80" <= char <= "\u0DFF" for char in text):
         return "si"
 
-    # English or other unsupported source language.
-    # English source news will still be translated
-    # into Tamil and Sinhala.
+    # English or another unsupported source language.
+    # It will be translated into Tamil and Sinhala.
     return "en"
+
+
+def has_target_script(text, target_lang):
+
+    if target_lang == "ta":
+        return any("\u0B80" <= char <= "\u0BFF" for char in text)
+
+    if target_lang == "si":
+        return any("\u0D80" <= char <= "\u0DFF" for char in text)
+
+    return bool(text)
 
 
 # ==================================================
@@ -152,12 +133,15 @@ def translate_chunk(text, source_lang, target_lang):
     global TRANSLATION_DISABLED
     global TRANSLATION_FALLBACKS
 
-    if not text or source_lang == target_lang:
+    if not text:
+        return ""
+
+    if source_lang == target_lang:
         return text
 
     if TRANSLATION_DISABLED:
         TRANSLATION_FALLBACKS += 1
-        return text
+        return ""
 
     cache_key = (
         source_lang,
@@ -196,7 +180,7 @@ def translate_chunk(text, source_lang, target_lang):
         response = TRANSLATION_SESSION.get(
             "https://api.mymemory.translated.net/get",
             params=params,
-            timeout=(4, 10)
+            timeout=(5, 20)
         )
 
         LAST_TRANSLATION_TIME = time.time()
@@ -205,13 +189,13 @@ def translate_chunk(text, source_lang, target_lang):
 
             logging.warning(
                 "Translation API rate limit reached. "
-                "Disabling translation for this run."
+                "Translation disabled for the rest of this run."
             )
 
             TRANSLATION_DISABLED = True
             TRANSLATION_FALLBACKS += 1
 
-            return text
+            return ""
 
         response.raise_for_status()
 
@@ -229,14 +213,14 @@ def translate_chunk(text, source_lang, target_lang):
         if (
             translated
             and data.get("responseStatus") == 200
+            and has_target_script(translated, target_lang)
         ):
 
             TRANSLATION_CACHE[cache_key] = translated
-
             return translated
 
         logging.warning(
-            "Translation unavailable: %s -> %s",
+            "Translation unavailable or wrong language: %s -> %s",
             source_lang,
             target_lang
         )
@@ -258,7 +242,8 @@ def translate_chunk(text, source_lang, target_lang):
 
     TRANSLATION_FALLBACKS += 1
 
-    return text
+    # Do not save untranslated English in Tamil/Sinhala fields.
+    return ""
 
 
 # ==================================================
@@ -267,13 +252,14 @@ def translate_chunk(text, source_lang, target_lang):
 
 def translate_text(text, source_lang, target_lang):
 
-    if not text or source_lang == target_lang:
+    if not text:
+        return ""
+
+    if source_lang == target_lang:
         return text
 
     words = text.split()
-
     chunks = []
-
     current = ""
 
     for word in words:
@@ -296,7 +282,7 @@ def translate_text(text, source_lang, target_lang):
 
     translated_chunks = []
 
-    for index, chunk in enumerate(chunks):
+    for chunk in chunks:
 
         translated = translate_chunk(
             chunk,
@@ -304,17 +290,13 @@ def translate_text(text, source_lang, target_lang):
             target_lang
         )
 
-        translated_chunks.append(translated)
+        if translated:
+            translated_chunks.append(translated)
 
         if TRANSLATION_DISABLED:
-
-            translated_chunks.extend(
-                chunks[index + 1:]
-            )
-
             break
 
-    return " ".join(translated_chunks)
+    return " ".join(translated_chunks).strip()
 
 
 # ==================================================
@@ -326,13 +308,9 @@ def initialize_firebase():
     if not firebase_admin._apps:
 
         key = os.environ["FIREBASE_SERVICE_ACCOUNT"]
-
         service_account = json.loads(key)
 
-        cred = credentials.Certificate(
-            service_account
-        )
-
+        cred = credentials.Certificate(service_account)
         firebase_admin.initialize_app(cred)
 
     return firestore.client()
@@ -363,7 +341,6 @@ def get_page(url):
         )
 
         response.raise_for_status()
-
         return response.text
 
     except requests.exceptions.HTTPError as error:
@@ -374,11 +351,17 @@ def get_page(url):
             else "Unknown"
         )
 
-        logging.warning(
-            "Page HTTP error %s: %s",
-            status,
-            url
-        )
+        if status == 403:
+            logging.warning(
+                "Access denied (403). Skipping URL: %s",
+                url
+            )
+        else:
+            logging.warning(
+                "Page HTTP error %s: %s",
+                status,
+                url
+            )
 
         return None
 
@@ -423,9 +406,7 @@ def discover_feeds(home_url, html):
 
     parsed = urlparse(home_url)
 
-    base = (
-        f"{parsed.scheme}://{parsed.netloc}"
-    )
+    base = f"{parsed.scheme}://{parsed.netloc}"
 
     feeds.extend([
         urljoin(base, "/feed/"),
@@ -463,7 +444,6 @@ def get_article_content(url):
         "iframe",
         "noscript"
     ]):
-
         tag.decompose()
 
     article_area = (
@@ -474,20 +454,18 @@ def get_article_content(url):
     )
 
     paragraphs = []
-
     seen = set()
 
     for paragraph in article_area.find_all("p"):
 
-        text = paragraph.get_text(
+        paragraph_text = paragraph.get_text(
             " ",
             strip=True
         )
 
-        if len(text) > 40 and text not in seen:
-
-            paragraphs.append(text)
-            seen.add(text)
+        if len(paragraph_text) > 40 and paragraph_text not in seen:
+            paragraphs.append(paragraph_text)
+            seen.add(paragraph_text)
 
     content = "\n\n".join(paragraphs[:10])
 
@@ -499,7 +477,6 @@ def get_article_content(url):
         )
 
         if description:
-
             content = description.get(
                 "content", ""
             ).strip()
@@ -509,7 +486,7 @@ def get_article_content(url):
 
 # ==================================================
 # SAVE NEWS IN FIRESTORE
-# TAMIL + SINHALA ONLY
+# TAMIL + SINHALA FIELDS ONLY
 # ==================================================
 
 def save_news(db, source, title, content, url):
@@ -525,7 +502,7 @@ def save_news(db, source, title, content, url):
         title
     ).strip()
 
-    content = content.strip()
+    content = (content or "").strip()
 
     if len(title) < 5:
         return False
@@ -537,20 +514,36 @@ def save_news(db, source, title, content, url):
         .document(document_id)
     )
 
-    if reference.get().exists:
+    existing_snapshot = reference.get()
 
-        logging.info(
-            "Already exists: %s",
-            title
+    if existing_snapshot.exists:
+
+        existing_data = existing_snapshot.to_dict() or {}
+
+        existing_status = existing_data.get(
+            "translation_status", ""
         )
 
-        return False
+        # Complete documents are skipped.
+        # Partial documents are retried on the next collector run.
+        if existing_status != "partial":
+
+            logging.info(
+                "Already exists: %s",
+                title
+            )
+
+            return False
+
+        logging.info(
+            "Retrying partial translation: %s",
+            title
+        )
 
     if not content:
         content = title
 
     title_language = detect_language(title)
-
     content_language = detect_language(content)
 
     logging.info(
@@ -562,7 +555,6 @@ def save_news(db, source, title, content, url):
 
     # --------------------------------------------------
     # TITLE TRANSLATION
-    # Tamil + Sinhala only
     # --------------------------------------------------
 
     title_ta = translate_text(
@@ -577,9 +569,15 @@ def save_news(db, source, title, content, url):
         "si"
     )
 
+    # Preserve original title in its original language.
+    if title_language == "ta":
+        title_ta = title
+
+    elif title_language == "si":
+        title_si = title
+
     # --------------------------------------------------
     # CONTENT TRANSLATION
-    # Translate first 900 characters only
     # --------------------------------------------------
 
     content_for_translation = content[
@@ -602,10 +600,7 @@ def save_news(db, source, title, content, url):
         "si"
     )
 
-    # --------------------------------------------------
-    # PRESERVE ORIGINAL TAMIL / SINHALA CONTENT
-    # --------------------------------------------------
-
+    # Preserve full original Tamil/Sinhala article content.
     if content_language == "ta":
         content_ta = content
 
@@ -616,45 +611,47 @@ def save_news(db, source, title, content, url):
     # TRANSLATION STATUS
     # --------------------------------------------------
 
+    all_fields_available = all([
+        bool(title_ta.strip()),
+        bool(title_si.strip()),
+        bool(content_ta.strip()),
+        bool(content_si.strip())
+    ])
+
     translation_complete = (
-        TRANSLATION_FALLBACKS == fallbacks_before
+        all_fields_available
+        and TRANSLATION_FALLBACKS == fallbacks_before
         and not content_was_limited
         and not TRANSLATION_DISABLED
     )
 
     # --------------------------------------------------
     # FIRESTORE DATA
-    # ENGLISH FIELDS REMOVED
+    # English translation fields are not stored.
     # --------------------------------------------------
 
     news_data = {
-
         "title_ta": title_ta,
         "title_si": title_si,
-
         "content_ta": content_ta,
         "content_si": content_si,
-
         "category": "breaking",
-
         "province": "All Provinces",
-
         "source_name": source,
-
         "source_url": url,
-
         "active": True,
-
         "translation_status": (
             "complete"
             if translation_complete
             else "partial"
         ),
-
         "timestamp": firestore.SERVER_TIMESTAMP
     }
 
-    reference.set(news_data)
+    reference.set(
+        news_data,
+        merge=True
+    )
 
     if translation_complete:
 
@@ -685,6 +682,15 @@ def collect_rss(db, source_name, feed_url):
             feed_url,
             timeout=(5, 15)
         )
+
+        if response.status_code == 403:
+
+            logging.warning(
+                "RSS access denied (403), skipping: %s",
+                feed_url
+            )
+
+            return 0
 
         response.raise_for_status()
 
@@ -736,7 +742,6 @@ def collect_rss(db, source_name, feed_url):
                 content,
                 link
             ):
-
                 count += 1
 
         logging.info(
@@ -746,6 +751,22 @@ def collect_rss(db, source_name, feed_url):
         )
 
         return count
+
+    except requests.exceptions.HTTPError as error:
+
+        status = (
+            error.response.status_code
+            if error.response is not None
+            else "Unknown"
+        )
+
+        logging.warning(
+            "RSS HTTP error %s: %s",
+            status,
+            feed_url
+        )
+
+        return 0
 
     except Exception as error:
 
@@ -782,7 +803,6 @@ def collect_html_news(
     )
 
     saved = 0
-
     checked = set()
 
     ignored_titles = [
@@ -908,7 +928,6 @@ def collect_html_news(
             content,
             article_url
         ):
-
             saved += 1
 
         if saved >= 8:
@@ -938,59 +957,47 @@ def collect_source(
         source_name
     )
 
-    urls = SOURCE_ALTERNATES.get(
-        source_name,
-        [home_url]
-    )
-
-    urls = list(dict.fromkeys(
-        [home_url] + urls
-    ))
-
     total = 0
 
-    for current_url in urls:
+    logging.info(
+        "Trying website: %s",
+        home_url
+    )
 
-        logging.info(
-            "Trying website: %s",
-            current_url
+    html = get_page(home_url)
+
+    if not html:
+
+        logging.warning(
+            "Cannot access source: %s",
+            source_name
         )
 
-        html = get_page(current_url)
+        return 0
 
-        if not html:
+    feeds = discover_feeds(
+        home_url,
+        html
+    )
 
-            logging.warning(
-                "Cannot access URL: %s",
-                current_url
-            )
+    for feed_url in feeds:
 
-            continue
+        total += collect_rss(
+            db,
+            source_name,
+            feed_url
+        )
 
-        feeds = discover_feeds(
-            current_url,
+    # Keep the original behaviour:
+    # use HTML collection if RSS did not add any news.
+    if total == 0:
+
+        total += collect_html_news(
+            db,
+            source_name,
+            home_url,
             html
         )
-
-        for feed_url in feeds:
-
-            total += collect_rss(
-                db,
-                source_name,
-                feed_url
-            )
-
-        if (
-            source_name in PRIORITY_SOURCES
-            or total == 0
-        ):
-
-            total += collect_html_news(
-                db,
-                source_name,
-                current_url,
-                html
-            )
 
     logging.info(
         "Total collected from %s: %s",
