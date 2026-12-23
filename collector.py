@@ -108,6 +108,40 @@ def clean_text(text):
 
 
 # ==================================================
+# CHECK WHETHER TITLE IS TRUNCATED
+# ==================================================
+
+def is_truncated_title(title):
+
+    if not title:
+        return True
+
+    title = title.strip()
+
+    return bool(
+        re.search(
+            r"(?:\.{2,}|…|&#8230;|&hellip;)$",
+            title,
+            re.IGNORECASE
+        )
+    )
+
+
+# ==================================================
+# REMOVE TRAILING ELLIPSIS
+# ==================================================
+
+def remove_trailing_ellipsis(title):
+
+    return re.sub(
+        r"(?:\.{2,}|…|&#8230;|&hellip;)\s*$",
+        "",
+        title or "",
+        flags=re.IGNORECASE
+    ).strip()
+
+
+# ==================================================
 # FIREBASE
 # ==================================================
 
@@ -190,6 +224,130 @@ def get_page(url):
         )
 
         return None
+
+
+# ==================================================
+# GET FULL ARTICLE TITLE
+# ==================================================
+
+def get_full_article_title(url, fallback_title=""):
+
+    fallback_title = clean_text(fallback_title)
+
+    # If the original title is already complete,
+    # still check the article page for a better title.
+    html = get_page(url)
+
+    if not html:
+
+        return remove_trailing_ellipsis(
+            fallback_title
+        )
+
+    soup = BeautifulSoup(
+        html,
+        "html.parser"
+    )
+
+    candidates = []
+
+    # 1. Open Graph title
+    og_title = soup.find(
+        "meta",
+        property="og:title"
+    )
+
+    if og_title:
+
+        candidates.append(
+            og_title.get("content", "")
+        )
+
+    # 2. Twitter title
+    twitter_title = soup.find(
+        "meta",
+        attrs={"name": "twitter:title"}
+    )
+
+    if twitter_title:
+
+        candidates.append(
+            twitter_title.get("content", "")
+        )
+
+    # 3. Main article heading
+    for heading in soup.find_all(
+        ["h1", "h2"],
+        limit=5
+    ):
+
+        candidates.append(
+            heading.get_text(" ", strip=True)
+        )
+
+    # 4. HTML title
+    if soup.title:
+
+        candidates.append(
+            soup.title.get_text(" ", strip=True)
+        )
+
+    valid_candidates = []
+
+    for candidate in candidates:
+
+        candidate = clean_text(candidate)
+
+        if not candidate:
+            continue
+
+        if not has_tamil(candidate):
+            continue
+
+        candidate = remove_trailing_ellipsis(
+            candidate
+        )
+
+        if len(candidate) < 5:
+            continue
+
+        # Avoid very long page descriptions.
+        if len(candidate) > 300:
+            continue
+
+        valid_candidates.append(candidate)
+
+    # Prefer the longest complete Tamil title.
+    complete_candidates = [
+        candidate
+        for candidate in valid_candidates
+        if not is_truncated_title(candidate)
+    ]
+
+    if complete_candidates:
+
+        best_title = max(
+            complete_candidates,
+            key=len
+        )
+
+        logging.info(
+            "Full article title found: %s",
+            best_title
+        )
+
+        return best_title
+
+    # Fall back to original title.
+    fallback_title = remove_trailing_ellipsis(
+        fallback_title
+    )
+
+    if fallback_title:
+
+        return fallback_title
+
+    return ""
 
 
 # ==================================================
@@ -356,6 +514,10 @@ def save_news(db, source, title, content, url):
             existing_snapshot.to_dict() or {}
         )
 
+        existing_title = clean_text(
+            existing_data.get("title_ta", "")
+        )
+
         updates = {}
 
         # Preserve existing timestamp.
@@ -378,23 +540,48 @@ def save_news(db, source, title, content, url):
                 firestore.DELETE_FIELD
             )
 
+        # Update title if old Firebase title was truncated.
+        if (
+            existing_title
+            and is_truncated_title(existing_title)
+            and not is_truncated_title(title)
+            and len(title) > len(existing_title)
+        ):
+
+            updates["title_ta"] = title
+
+            logging.info(
+                "Updating truncated headline: %s",
+                title
+            )
+
+        # Repair missing Tamil title.
+        elif not existing_title:
+
+            updates["title_ta"] = title
+
+        # Update missing content.
+        if not existing_data.get("content_ta"):
+
+            updates["content_ta"] = content
+
         if updates:
 
             reference.update(updates)
 
-        if existing_data.get("title_ta"):
-
             logging.info(
-                "Already exists: %s",
+                "Existing news updated: %s",
                 title
             )
 
             return False
 
         logging.info(
-            "Updating missing Tamil fields: %s",
-            title
+            "Already exists: %s",
+            existing_title or title
         )
+
+        return False
 
     news_data = {
         "title_ta": title,
@@ -415,17 +602,6 @@ def save_news(db, source, title, content, url):
     reference.set(
         news_data,
         merge=True
-    )
-
-    saved_snapshot = reference.get()
-
-    saved_data = (
-        saved_snapshot.to_dict() or {}
-    )
-
-    logging.info(
-        "Saved timestamp value: %s",
-        saved_data.get("timestamp")
     )
 
     logging.info(
@@ -477,7 +653,7 @@ def collect_rss(db, source_name, feed_url):
 
         for entry in feed.entries[:10]:
 
-            title = clean_text(
+            original_title = clean_text(
                 entry.get("title", "")
             )
 
@@ -486,10 +662,16 @@ def collect_rss(db, source_name, feed_url):
                 ""
             ).strip()
 
-            if not title or not link:
+            if not original_title or not link:
                 continue
 
-            if not has_tamil(title):
+            # Try to retrieve the complete headline.
+            title = get_full_article_title(
+                link,
+                original_title
+            )
+
+            if not title or not has_tamil(title):
 
                 logging.info(
                     "Skipped non-Tamil RSS headline: %s",
@@ -620,17 +802,20 @@ def collect_html_news(
         href=True
     ):
 
-        title = clean_text(
+        original_title = clean_text(
             a.get_text(" ", strip=True)
         )
 
-        if len(title) < 15 or len(title) > 200:
+        if (
+            len(original_title) < 15
+            or len(original_title) > 200
+        ):
             continue
 
-        if not has_tamil(title):
+        if not has_tamil(original_title):
             continue
 
-        title_lower = title.lower()
+        title_lower = original_title.lower()
 
         if any(
             ignored.lower() in title_lower
@@ -684,6 +869,15 @@ def collect_html_news(
             ".mp3",
             ".xml"
         )):
+            continue
+
+        # Get complete headline from article page.
+        title = get_full_article_title(
+            article_url,
+            original_title
+        )
+
+        if not title or not has_tamil(title):
             continue
 
         content = get_article_content(
@@ -864,7 +1058,8 @@ def main():
 
     db = initialize_firebase()
 
-    # Run cleanup once.
+    # Run cleanup once only.
+    # After successful cleanup, comment out this line.
     remove_old_sinhala_news(db)
 
     total = 0
