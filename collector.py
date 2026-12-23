@@ -29,6 +29,45 @@ SOURCES = [
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (compatible; LankaBreakingNewsCollector/1.0)"
 }
+def detect_language(text):
+    if any("\u0B80" <= char <= "\u0BFF" for char in text):
+        return "ta"
+
+    if any("\u0D80" <= char <= "\u0DFF" for char in text):
+        return "si"
+
+    return "en"
+
+
+def translate_text(text, source_lang, target_lang):
+    if not text or source_lang == target_lang:
+        return text
+
+    try:
+        response = requests.get(
+            "https://api.mymemory.translated.net/get",
+            params={
+                "q": text[:450],
+                "langpair": f"{source_lang}|{target_lang}"
+            },
+            headers=HEADERS,
+            timeout=20
+        )
+
+        response.raise_for_status()
+        data = response.json()
+
+        translated = data.get("responseData", {}).get(
+            "translatedText", ""
+        )
+
+        if translated and data.get("responseStatus") == 200:
+            return translated
+
+    except Exception as error:
+        logging.warning("Translation error: %s", error)
+
+    return text
 
 def initialize_firebase():
     if not firebase_admin._apps:
@@ -128,14 +167,27 @@ def save_news(db, source, title, content, url):
     if not content:
         content = title
 
-    news_data = {
-        "title_ta": title,
-        "title_en": title,
-        "title_si": title,
+    # Detect original language
+    source_lang = detect_language(title)
 
-        "content_ta": content,
-        "content_en": content,
-        "content_si": content,
+    # Translate headline
+    title_ta = translate_text(title, source_lang, "ta")
+    title_en = translate_text(title, source_lang, "en")
+    title_si = translate_text(title, source_lang, "si")
+
+    # Translate news content
+    content_ta = translate_text(content, source_lang, "ta")
+    content_en = translate_text(content, source_lang, "en")
+    content_si = translate_text(content, source_lang, "si")
+
+    news_data = {
+        "title_ta": title_ta,
+        "title_en": title_en,
+        "title_si": title_si,
+
+        "content_ta": content_ta,
+        "content_en": content_en,
+        "content_si": content_si,
 
         "category": "breaking",
         "province": "All Provinces",
@@ -147,7 +199,7 @@ def save_news(db, source, title, content, url):
 
     reference.set(news_data)
 
-    logging.info("Saved: %s", title)
+    logging.info("Saved in 3 languages: %s", title)
     return True
 
 
