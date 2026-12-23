@@ -54,6 +54,7 @@ TRANSLATION_FALLBACKS = 0
 
 TRANSLATION_CACHE = {}
 
+
 # --------------------------------
 # LANGUAGE DETECTION
 # --------------------------------
@@ -98,7 +99,6 @@ def translate_chunk(text, source_lang, target_lang):
     for attempt in range(3):
 
         try:
-
             elapsed = time.time() - LAST_TRANSLATION_TIME
 
             if elapsed < TRANSLATION_DELAY:
@@ -106,22 +106,24 @@ def translate_chunk(text, source_lang, target_lang):
                     TRANSLATION_DELAY - elapsed
                 )
 
-        translation_params = {
-    "q": text,
-    "langpair": f"{source_lang}|{target_lang}"
-}
+            translation_params = {
+                "q": text,
+                "langpair": f"{source_lang}|{target_lang}"
+            }
 
-my_memory_email = os.environ.get("MYMEMORY_EMAIL", "").strip()
+            my_memory_email = os.environ.get(
+                "MYMEMORY_EMAIL", ""
+            ).strip()
 
-if my_memory_email:
-    translation_params["de"] = my_memory_email
+            if my_memory_email:
+                translation_params["de"] = my_memory_email
 
-response = requests.get(
-    "https://api.mymemory.translated.net/get",
-    params=translation_params,
-    headers=HEADERS,
-    timeout=30
-)
+            response = requests.get(
+                "https://api.mymemory.translated.net/get",
+                params=translation_params,
+                headers=HEADERS,
+                timeout=30
+            )
 
             LAST_TRANSLATION_TIME = time.time()
 
@@ -155,6 +157,11 @@ response = requests.get(
             translated = data.get(
                 "responseData", {}
             ).get("translatedText", "")
+
+            translated = BeautifulSoup(
+                translated,
+                "html.parser"
+            ).get_text(" ", strip=True)
 
             if (
                 translated
@@ -235,9 +242,11 @@ def translate_text(text, source_lang, target_lang):
         translated_chunks.append(translated)
 
         if TRANSLATION_DISABLED:
-            # Preserve all remaining original text.
+
             remaining = chunks[len(translated_chunks):]
+
             translated_chunks.extend(remaining)
+
             break
 
     return " ".join(translated_chunks)
@@ -824,7 +833,7 @@ def main():
 
         except Exception as error:
 
-            logging.error(
+            logging.exception(
                 "Source failed %s: %s",
                 source_name,
                 error
