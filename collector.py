@@ -251,26 +251,98 @@ def collect_rss(db, source_name, feed_url):
             error
         )
         return 0
+        
+        def collect_html_news(db, source_name, home_url, html):
+    soup = BeautifulSoup(html, "html.parser")
+    base_domain = urlparse(home_url).netloc.replace("www.", "")
+    saved = 0
+    checked = set()
 
+    for a in soup.find_all("a", href=True):
+        title = a.get_text(" ", strip=True)
+        article_url = urljoin(home_url, a["href"]).split("#")[0]
 
+        if len(title) < 15 or len(title) > 250:
+            continue
+
+        parsed = urlparse(article_url)
+        article_domain = parsed.netloc.replace("www.", "")
+
+        if article_domain != base_domain:
+            continue
+
+        if article_url in checked:
+            continue
+
+        checked.add(article_url)
+
+        path = parsed.path.lower()
+
+        if not path or path == "/":
+            continue
+
+        if any(x in path for x in [
+            "/category/", "/tag/", "/author/",
+            "/page/", "/feed", "/rss",
+            "/search", "/contact", "/about"
+        ]):
+            continue
+
+        if path.endswith((
+            ".jpg", ".jpeg", ".png", ".webp",
+            ".pdf", ".mp4", ".mp3", ".xml"
+        )):
+            continue
+
+        content = get_article_content(article_url)
+
+        if not content:
+            continue
+
+        if save_news(
+            db,
+            source_name,
+            title,
+            content,
+            article_url
+        ):
+            saved += 1
+
+        if saved >= 15:
+            break
+
+    logging.info(
+        "HTML collection %s: %s new news",
+        source_name,
+        saved
+    )
+
+    return saved
 def collect_source(db, source_name, home_url):
     logging.info("Checking source: %s", source_name)
 
     html = get_page(home_url)
-
-    if not html:
-        return 0
-
-    feeds = discover_feeds(home_url, html)
-
     total = 0
 
-    for feed_url in feeds:
-        total += collect_rss(
-            db,
-            source_name,
-            feed_url
-        )
+    if html:
+        feeds = discover_feeds(home_url, html)
+
+        for feed_url in feeds:
+            total += collect_rss(
+                db,
+                source_name,
+                feed_url
+            )
+
+        if total == 0:
+            total += collect_html_news(
+                db,
+                source_name,
+                home_url,
+                html
+            )
+    else:
+        logging.warning("Cannot access source: %s", source_name)
 
     return total
 
