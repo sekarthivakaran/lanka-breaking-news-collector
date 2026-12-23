@@ -106,15 +106,22 @@ def translate_chunk(text, source_lang, target_lang):
                     TRANSLATION_DELAY - elapsed
                 )
 
-            response = requests.get(
-                "https://api.mymemory.translated.net/get",
-                params={
-                    "q": text,
-                    "langpair": f"{source_lang}|{target_lang}"
-                },
-                headers=HEADERS,
-                timeout=30
-            )
+        translation_params = {
+    "q": text,
+    "langpair": f"{source_lang}|{target_lang}"
+}
+
+my_memory_email = os.environ.get("MYMEMORY_EMAIL", "").strip()
+
+if my_memory_email:
+    translation_params["de"] = my_memory_email
+
+response = requests.get(
+    "https://api.mymemory.translated.net/get",
+    params=translation_params,
+    headers=HEADERS,
+    timeout=30
+)
 
             LAST_TRANSLATION_TIME = time.time()
 
