@@ -527,18 +527,18 @@ def save_news(db, source, title, content, url):
         return False
 
     title = clean_text(title)
-    title = clean_text(title)
 
-# Remove source name from the beginning of headline.
-source_clean = clean_text(source)
+    # Remove source name from the beginning of headline.
+    source_clean = clean_text(source)
 
-if source_clean:
-    title = re.sub(
-        r"^" + re.escape(source_clean) + r"\s*[-–—:|]\s*",
-        "",
-        title,
-        flags=re.IGNORECASE
-    ).strip()
+    if source_clean:
+        title = re.sub(
+            r"^" + re.escape(source_clean) + r"\s*[-–—:|]\s*",
+            "",
+            title,
+            flags=re.IGNORECASE
+        ).strip()
+
     content = (content or "").strip()
 
     if len(title) < 5:
@@ -558,7 +558,6 @@ if source_clean:
     if not content or not has_tamil(content):
 
         content = title
-
     document_id = make_id(url)
 
     reference = (
