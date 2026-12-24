@@ -472,6 +472,54 @@ def get_article_content(url):
 # ==================================================
 # SAVE TAMIL NEWS IN FIRESTORE
 # ==================================================
+def remove_source_prefix_from_old_titles(db):
+
+    logging.info("Starting old news title cleanup...")
+
+    docs = db.collection("news").stream()
+
+    updated = 0
+
+    for doc in docs:
+
+        data = doc.to_dict() or {}
+
+        title = clean_text(data.get("title_ta", ""))
+        source = clean_text(data.get("source_name", ""))
+
+        if not title or not source:
+            continue
+
+        pattern = (
+            r"^" + re.escape(source) +
+            r"\s*[-–—:|]\s*"
+        )
+
+        new_title = re.sub(
+            pattern,
+            "",
+            title,
+            count=1,
+            flags=re.IGNORECASE
+        ).strip()
+
+        if new_title and new_title != title:
+
+            doc.reference.update({
+                "title_ta": new_title
+            })
+
+            updated += 1
+
+            logging.info(
+                "Cleaned old title: %s",
+                new_title
+            )
+
+    logging.info(
+        "Old title cleanup completed. Updated: %s",
+        updated
+    )
 
 def save_news(db, source, title, content, url):
 
@@ -479,6 +527,18 @@ def save_news(db, source, title, content, url):
         return False
 
     title = clean_text(title)
+    title = clean_text(title)
+
+# Remove source name from the beginning of headline.
+source_clean = clean_text(source)
+
+if source_clean:
+    title = re.sub(
+        r"^" + re.escape(source_clean) + r"\s*[-–—:|]\s*",
+        "",
+        title,
+        flags=re.IGNORECASE
+    ).strip()
     content = (content or "").strip()
 
     if len(title) < 5:
@@ -1058,9 +1118,13 @@ def main():
 
     db = initialize_firebase()
 
-    # Run cleanup once only.
+    # Run Sinhala cleanup once only.
     # After successful cleanup, comment out this line.
     remove_old_sinhala_news(db)
+
+    # Remove Yarlosai and other source names
+    # from old Firebase news headlines.
+    remove_source_prefix_from_old_titles(db)
 
     total = 0
 
