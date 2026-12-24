@@ -1,4 +1,3 @@
-
 import os
 import json
 import hashlib
@@ -28,7 +27,7 @@ logging.basicConfig(
 
 
 # ==================================================
-# TAMIL NEWS SOURCES ONLY
+# TAMIL NEWS SOURCES
 # ==================================================
 
 SOURCES = [
@@ -75,7 +74,7 @@ SESSION.mount("http://", adapter)
 
 
 # ==================================================
-# TAMIL LANGUAGE DETECTION
+# TAMIL DETECTION
 # ==================================================
 
 def has_tamil(text):
@@ -108,7 +107,173 @@ def clean_text(text):
 
 
 # ==================================================
-# CHECK WHETHER TITLE IS TRUNCATED
+# REMOVE SOURCE FOOTERS / ADVERTISEMENTS
+# ==================================================
+
+def is_unwanted_footer(text, source=""):
+
+    value = clean_text(text)
+    lower = value.lower()
+
+    if not value:
+        return True
+
+    # Yarlosai website introduction/footer
+    yarlosai_markers = [
+        "இயல், இசை, நாடகம்",
+        "நான்காம் தமிழான கணினித் தமிழ்",
+        "இணைய ஊடகமாகப் பரிணமித்திருக்கிறது",
+        "பரிணமித்திருக்கிறது யாழ்ஓசை",
+        "யாழ்ஓசை"
+    ]
+
+    if any(
+        marker in value
+        for marker in yarlosai_markers
+    ):
+        return True
+
+    # Jaffna Zone branding and promotional text
+    jaffna_markers = [
+        "jaffna breaking news",
+        "jaffna zone",
+        "breaking news 24x7",
+        "jaffna breaking news 24x7"
+    ]
+
+    if any(
+        marker in lower
+        for marker in jaffna_markers
+    ):
+        return True
+
+    # Common website footer / promotional text
+    common_markers = [
+        "subscribe to our newsletter",
+        "follow us on",
+        "download our app",
+        "advertisement",
+        "sponsored content",
+        "related articles",
+        "related news",
+        "you may also like",
+        "read more news",
+        "all rights reserved",
+        "copyright",
+        "privacy policy",
+        "terms and conditions",
+        "எம்முடன் இணைந்திருங்கள்",
+        "எங்களை பின்தொடர",
+        "மேலும் செய்திகள்",
+        "தொடர்புடைய செய்திகள்",
+        "விளம்பரம்"
+    ]
+
+    if any(
+        marker in lower
+        for marker in common_markers
+    ):
+        return True
+
+    # Tamilwin: trailing location lists
+    # Example: Jaffna, Scarborough, Canada,
+    # Germany, United Kingdom etc.
+    if source.lower() == "tamilwin":
+
+        location_markers = [
+            "sri lanka",
+            "india",
+            "canada",
+            "germany",
+            "france",
+            "switzerland",
+            "united kingdom",
+            "united states",
+            "nigeria",
+            "scarborough",
+            "birmingham",
+            "wembley",
+            "paris",
+            "neuss",
+            "freiburg"
+        ]
+
+        matches = sum(
+            1 for marker in location_markers
+            if marker in lower
+        )
+
+        comma_count = value.count(",")
+
+        # Only remove paragraphs that look like
+        # a location directory, not ordinary news.
+        if matches >= 3 and comma_count >= 3:
+            return True
+
+    return False
+
+
+# ==================================================
+# CLEAN ARTICLE CONTENT
+# ==================================================
+
+def clean_article_content(content, source=""):
+
+    if not content:
+        return ""
+
+    # Split paragraphs
+    paragraphs = re.split(
+        r"\n+",
+        content
+    )
+
+    cleaned = []
+
+    for paragraph in paragraphs:
+
+        paragraph = clean_text(paragraph)
+
+        if not paragraph:
+            continue
+
+        # Remove source footer paragraphs
+        if is_unwanted_footer(
+            paragraph,
+            source
+        ):
+            logging.info(
+                "Removed unwanted footer from %s",
+                source
+            )
+            break
+
+        # Remove very short website labels
+        if paragraph.lower() in [
+            "jaffna breaking news 24x7",
+            "jaffna zone",
+            "yarlosai"
+        ]:
+            continue
+
+        cleaned.append(paragraph)
+
+    result = "\n\n".join(cleaned).strip()
+
+    # Remove unwanted branding appearing at
+    # the end of the complete content.
+    result = re.sub(
+        r"(?:Jaffna\s+Breaking\s+News\s*24x7|Jaffna\s+Zone)\s*$",
+        "",
+        result,
+        flags=re.IGNORECASE
+    ).strip()
+
+    return result
+
+
+# ==================================================
+# CHECK TRUNCATED TITLE
 # ==================================================
 
 def is_truncated_title(title):
@@ -116,20 +281,14 @@ def is_truncated_title(title):
     if not title:
         return True
 
-    title = title.strip()
-
     return bool(
         re.search(
             r"(?:\.{2,}|…|&#8230;|&hellip;)$",
-            title,
+            title.strip(),
             re.IGNORECASE
         )
     )
 
-
-# ==================================================
-# REMOVE TRAILING ELLIPSIS
-# ==================================================
 
 def remove_trailing_ellipsis(title):
 
@@ -198,20 +357,11 @@ def get_page(url):
             else "Unknown"
         )
 
-        if status == 403:
-
-            logging.warning(
-                "Access denied (403). Skipping URL: %s",
-                url
-            )
-
-        else:
-
-            logging.warning(
-                "Page HTTP error %s: %s",
-                status,
-                url
-            )
+        logging.warning(
+            "Page HTTP error %s: %s",
+            status,
+            url
+        )
 
         return None
 
@@ -234,15 +384,10 @@ def get_full_article_title(url, fallback_title=""):
 
     fallback_title = clean_text(fallback_title)
 
-    # If the original title is already complete,
-    # still check the article page for a better title.
     html = get_page(url)
 
     if not html:
-
-        return remove_trailing_ellipsis(
-            fallback_title
-        )
+        return remove_trailing_ellipsis(fallback_title)
 
     soup = BeautifulSoup(
         html,
@@ -251,103 +396,64 @@ def get_full_article_title(url, fallback_title=""):
 
     candidates = []
 
-    # 1. Open Graph title
     og_title = soup.find(
         "meta",
         property="og:title"
     )
 
     if og_title:
-
         candidates.append(
             og_title.get("content", "")
         )
 
-    # 2. Twitter title
     twitter_title = soup.find(
         "meta",
         attrs={"name": "twitter:title"}
     )
 
     if twitter_title:
-
         candidates.append(
             twitter_title.get("content", "")
         )
 
-    # 3. Main article heading
     for heading in soup.find_all(
         ["h1", "h2"],
         limit=5
     ):
-
         candidates.append(
             heading.get_text(" ", strip=True)
         )
 
-    # 4. HTML title
     if soup.title:
-
         candidates.append(
             soup.title.get_text(" ", strip=True)
         )
 
-    valid_candidates = []
+    valid = []
 
     for candidate in candidates:
 
         candidate = clean_text(candidate)
 
-        if not candidate:
+        if not candidate or not has_tamil(candidate):
             continue
 
-        if not has_tamil(candidate):
+        candidate = remove_trailing_ellipsis(candidate)
+
+        if len(candidate) < 5 or len(candidate) > 300:
             continue
 
-        candidate = remove_trailing_ellipsis(
-            candidate
-        )
+        valid.append(candidate)
 
-        if len(candidate) < 5:
-            continue
-
-        # Avoid very long page descriptions.
-        if len(candidate) > 300:
-            continue
-
-        valid_candidates.append(candidate)
-
-    # Prefer the longest complete Tamil title.
-    complete_candidates = [
-        candidate
-        for candidate in valid_candidates
-        if not is_truncated_title(candidate)
+    complete = [
+        item for item in valid
+        if not is_truncated_title(item)
     ]
 
-    if complete_candidates:
+    if complete:
+        return max(complete, key=len)
 
-        best_title = max(
-            complete_candidates,
-            key=len
-        )
-
-        logging.info(
-            "Full article title found: %s",
-            best_title
-        )
-
-        return best_title
-
-    # Fall back to original title.
-    fallback_title = remove_trailing_ellipsis(
-        fallback_title
-    )
-
-    if fallback_title:
-
-        return fallback_title
-
-    return ""
+    return remove_trailing_ellipsis(fallback_title)
 
 
 # ==================================================
@@ -375,16 +481,13 @@ def discover_feeds(home_url, html):
             href = link.get("href")
 
             if href:
-
                 feeds.append(
                     urljoin(home_url, href)
                 )
 
     parsed = urlparse(home_url)
 
-    base = (
-        f"{parsed.scheme}://{parsed.netloc}"
-    )
+    base = f"{parsed.scheme}://{parsed.netloc}"
 
     feeds.extend([
         urljoin(base, "/feed/"),
@@ -399,7 +502,7 @@ def discover_feeds(home_url, html):
 # GET FULL ARTICLE CONTENT
 # ==================================================
 
-def get_article_content(url):
+def get_article_content(url, source=""):
 
     html = get_page(url)
 
@@ -411,6 +514,7 @@ def get_article_content(url):
         "html.parser"
     )
 
+    # Remove unwanted HTML sections
     for tag in soup([
         "script",
         "style",
@@ -420,10 +524,20 @@ def get_article_content(url):
         "aside",
         "form",
         "iframe",
-        "noscript"
+        "noscript",
+        "button",
+        "svg"
     ]):
-
         tag.decompose()
+
+    # Remove common advertisement / widget blocks
+    for element in soup.find_all(
+        class_=re.compile(
+            r"advert|social|share|related|sidebar|footer|widget|popular|location",
+            re.IGNORECASE
+        )
+    ):
+        element.decompose()
 
     article_area = (
         soup.find("article")
@@ -440,18 +554,36 @@ def get_article_content(url):
             paragraph.get_text(" ", strip=True)
         )
 
-        if (
-            len(paragraph_text) > 40
-            and paragraph_text not in seen
+        if not paragraph_text:
+            continue
+
+        if len(paragraph_text) < 25:
+            continue
+
+        if is_unwanted_footer(
+            paragraph_text,
+            source
         ):
+            logging.info(
+                "Stopped at footer paragraph: %s",
+                source
+            )
+            break
 
-            paragraphs.append(paragraph_text)
-            seen.add(paragraph_text)
+        if paragraph_text in seen:
+            continue
 
-    content = "\n\n".join(
-        paragraphs[:10]
+        paragraphs.append(paragraph_text)
+        seen.add(paragraph_text)
+
+    content = "\n\n".join(paragraphs[:15])
+
+    content = clean_article_content(
+        content,
+        source
     )
 
+    # Use meta description only if no proper content exists
     if len(content) < 80:
 
         description = soup.find(
@@ -461,31 +593,33 @@ def get_article_content(url):
 
         if description:
 
-            content = description.get(
-                "content",
-                ""
-            ).strip()
+            content = clean_article_content(
+                description.get("content", ""),
+                source
+            )
 
     return content
 
 
 # ==================================================
-# SAVE TAMIL NEWS IN FIRESTORE
+# REMOVE SOURCE PREFIX FROM OLD TITLES
 # ==================================================
+
 def remove_source_prefix_from_old_titles(db):
 
-    logging.info("Starting old news title cleanup...")
+    logging.info("Starting old title cleanup...")
 
-    docs = db.collection("news").stream()
-
-    updated = 0
-
-    for doc in docs:
+    for doc in db.collection("news").stream():
 
         data = doc.to_dict() or {}
 
-        title = clean_text(data.get("title_ta", ""))
-        source = clean_text(data.get("source_name", ""))
+        title = clean_text(
+            data.get("title_ta", "")
+        )
+
+        source = clean_text(
+            data.get("source_name", "")
+        )
 
         if not title or not source:
             continue
@@ -509,17 +643,57 @@ def remove_source_prefix_from_old_titles(db):
                 "title_ta": new_title
             })
 
+
+# ==================================================
+# CLEAN OLD FIREBASE NEWS CONTENT
+# ==================================================
+
+def clean_old_news_content(db):
+
+    logging.info(
+        "Starting old news content cleanup..."
+    )
+
+    updated = 0
+
+    for doc in db.collection("news").stream():
+
+        data = doc.to_dict() or {}
+
+        content = data.get("content_ta", "")
+
+        source = data.get("source_name", "")
+
+        if not content:
+            continue
+
+        cleaned = clean_article_content(
+            content,
+            source
+        )
+
+        if cleaned and cleaned != content.strip():
+
+            doc.reference.update({
+                "content_ta": cleaned
+            })
+
             updated += 1
 
             logging.info(
-                "Cleaned old title: %s",
-                new_title
+                "Cleaned old news: %s",
+                data.get("title_ta", "")[:80]
             )
 
     logging.info(
-        "Old title cleanup completed. Updated: %s",
+        "Old content cleanup completed. Updated: %s",
         updated
     )
+
+
+# ==================================================
+# SAVE NEWS IN FIRESTORE
+# ==================================================
 
 def save_news(db, source, title, content, url):
 
@@ -528,10 +702,10 @@ def save_news(db, source, title, content, url):
 
     title = clean_text(title)
 
-    # Remove source name from the beginning of headline.
     source_clean = clean_text(source)
 
     if source_clean:
+
         title = re.sub(
             r"^" + re.escape(source_clean) + r"\s*[-–—:|]\s*",
             "",
@@ -539,12 +713,14 @@ def save_news(db, source, title, content, url):
             flags=re.IGNORECASE
         ).strip()
 
-    content = (content or "").strip()
+    content = clean_article_content(
+        content or "",
+        source
+    )
 
     if len(title) < 5:
         return False
 
-    # Reject non-Tamil headlines.
     if not has_tamil(title):
 
         logging.info(
@@ -554,10 +730,9 @@ def save_news(db, source, title, content, url):
 
         return False
 
-    # Content must contain Tamil.
     if not content or not has_tamil(content):
-
         content = title
+
     document_id = make_id(url)
 
     reference = (
@@ -577,50 +752,47 @@ def save_news(db, source, title, content, url):
             existing_data.get("title_ta", "")
         )
 
+        old_content = existing_data.get(
+            "content_ta",
+            ""
+        )
+
         updates = {}
 
-        # Preserve existing timestamp.
         if not existing_data.get("timestamp"):
-
             updates["timestamp"] = (
                 firestore.SERVER_TIMESTAMP
             )
 
-        # Remove old Sinhala fields.
         if "title_si" in existing_data:
-
-            updates["title_si"] = (
-                firestore.DELETE_FIELD
-            )
+            updates["title_si"] = firestore.DELETE_FIELD
 
         if "content_si" in existing_data:
+            updates["content_si"] = firestore.DELETE_FIELD
 
-            updates["content_si"] = (
-                firestore.DELETE_FIELD
-            )
-
-        # Update title if old Firebase title was truncated.
         if (
             existing_title
             and is_truncated_title(existing_title)
             and not is_truncated_title(title)
             and len(title) > len(existing_title)
         ):
-
             updates["title_ta"] = title
 
-            logging.info(
-                "Updating truncated headline: %s",
-                title
-            )
-
-        # Repair missing Tamil title.
         elif not existing_title:
-
             updates["title_ta"] = title
 
-        # Update missing content.
-        if not existing_data.get("content_ta"):
+        # Clean and update existing article content
+        # This repairs old footer text too.
+        cleaned_old_content = clean_article_content(
+            old_content,
+            source
+        )
+
+        if cleaned_old_content != str(old_content or "").strip():
+
+            updates["content_ta"] = cleaned_old_content
+
+        elif not old_content and content:
 
             updates["content_ta"] = content
 
@@ -629,26 +801,24 @@ def save_news(db, source, title, content, url):
             reference.update(updates)
 
             logging.info(
-                "Existing news updated: %s",
+                "Existing news cleaned/updated: %s",
                 title
             )
 
-            return False
+        else:
 
-        logging.info(
-            "Already exists: %s",
-            existing_title or title
-        )
+            logging.info(
+                "Already exists: %s",
+                existing_title or title
+            )
 
         return False
 
     news_data = {
         "title_ta": title,
         "content_ta": content,
-
         "title_si": firestore.DELETE_FIELD,
         "content_si": firestore.DELETE_FIELD,
-
         "category": "breaking",
         "province": "All Provinces",
         "source_name": source,
@@ -685,12 +855,6 @@ def collect_rss(db, source_name, feed_url):
         )
 
         if response.status_code == 403:
-
-            logging.warning(
-                "RSS access denied (403): %s",
-                feed_url
-            )
-
             return 0
 
         response.raise_for_status()
@@ -700,12 +864,6 @@ def collect_rss(db, source_name, feed_url):
         )
 
         if not feed.entries:
-
-            logging.warning(
-                "No RSS entries: %s",
-                feed_url
-            )
-
             return 0
 
         count = 0
@@ -716,37 +874,33 @@ def collect_rss(db, source_name, feed_url):
                 entry.get("title", "")
             )
 
-            link = entry.get(
-                "link",
-                ""
-            ).strip()
+            link = entry.get("link", "").strip()
 
             if not original_title or not link:
                 continue
 
-            # Try to retrieve the complete headline.
             title = get_full_article_title(
                 link,
                 original_title
             )
 
             if not title or not has_tamil(title):
-
-                logging.info(
-                    "Skipped non-Tamil RSS headline: %s",
-                    title
-                )
-
                 continue
 
             summary = clean_text(
                 entry.get("summary", "")
             )
 
-            content = get_article_content(link)
+            content = get_article_content(
+                link,
+                source_name
+            )
 
             if not content or not has_tamil(content):
-                content = summary
+                content = clean_article_content(
+                    summary,
+                    source_name
+                )
 
             if not content or not has_tamil(content):
                 content = title
@@ -758,7 +912,6 @@ def collect_rss(db, source_name, feed_url):
                 content,
                 link
             ):
-
                 count += 1
 
         logging.info(
@@ -768,22 +921,6 @@ def collect_rss(db, source_name, feed_url):
         )
 
         return count
-
-    except requests.exceptions.HTTPError as error:
-
-        status = (
-            error.response.status_code
-            if error.response is not None
-            else "Unknown"
-        )
-
-        logging.warning(
-            "RSS HTTP error %s: %s",
-            status,
-            feed_url
-        )
-
-        return 0
 
     except Exception as error:
 
@@ -865,10 +1002,7 @@ def collect_html_news(
             a.get_text(" ", strip=True)
         )
 
-        if (
-            len(original_title) < 15
-            or len(original_title) > 200
-        ):
+        if len(original_title) < 15 or len(original_title) > 200:
             continue
 
         if not has_tamil(original_title):
@@ -930,7 +1064,6 @@ def collect_html_news(
         )):
             continue
 
-        # Get complete headline from article page.
         title = get_full_article_title(
             article_url,
             original_title
@@ -940,7 +1073,8 @@ def collect_html_news(
             continue
 
         content = get_article_content(
-            article_url
+            article_url,
+            source_name
         )
 
         if not content or not has_tamil(content):
@@ -953,7 +1087,6 @@ def collect_html_news(
             content,
             article_url
         ):
-
             saved += 1
 
         if saved >= 8:
@@ -969,7 +1102,7 @@ def collect_html_news(
 
 
 # ==================================================
-# COLLECT EACH NEWS WEBSITE
+# COLLECT EACH SOURCE
 # ==================================================
 
 def collect_source(
@@ -985,20 +1118,13 @@ def collect_source(
 
     total = 0
 
-    logging.info(
-        "Trying website: %s",
-        home_url
-    )
-
     html = get_page(home_url)
 
     if not html:
-
         logging.warning(
             "Cannot access source: %s",
             source_name
         )
-
         return 0
 
     feeds = discover_feeds(
@@ -1050,21 +1176,10 @@ def remove_old_sinhala_news(db):
 
         data = doc.to_dict() or {}
 
-        title = str(
-            data.get("title_ta") or ""
-        )
-
-        content = str(
-            data.get("content_ta") or ""
-        )
-
-        title_si = str(
-            data.get("title_si") or ""
-        )
-
-        content_si = str(
-            data.get("content_si") or ""
-        )
+        title = str(data.get("title_ta") or "")
+        content = str(data.get("content_ta") or "")
+        title_si = str(data.get("title_si") or "")
+        content_si = str(data.get("content_si") or "")
 
         texts = [
             title,
@@ -1079,18 +1194,12 @@ def remove_old_sinhala_news(db):
             for char in value
         )
 
-        # Delete Sinhala or non-Tamil documents.
         if has_sinhala or not has_tamil(title):
 
             batch.delete(doc.reference)
 
             deleted += 1
             count += 1
-
-            logging.info(
-                "Deleting old non-Tamil news: %s",
-                title[:80]
-            )
 
         if count >= 400:
 
@@ -1100,7 +1209,6 @@ def remove_old_sinhala_news(db):
             count = 0
 
     if count > 0:
-
         batch.commit()
 
     logging.info(
@@ -1117,12 +1225,14 @@ def main():
 
     db = initialize_firebase()
 
-    # Run Sinhala cleanup once only.
-    # After successful cleanup, comment out this line.
-    remove_old_sinhala_news(db)
+    # Run only if you still need Sinhala cleanup.
+    # After successful cleanup, keep this commented.
+    # remove_old_sinhala_news(db)
 
-    # Remove Yarlosai and other source names
-    # from old Firebase news headlines.
+    # Clean old Firebase news content
+    clean_old_news_content(db)
+
+    # Remove source names from old headlines
     remove_source_prefix_from_old_titles(db)
 
     total = 0
@@ -1147,22 +1257,10 @@ def main():
                 error
             )
 
-    logging.info(
-        "================================"
-    )
-
-    logging.info(
-        "TAMIL NEWS COLLECTION COMPLETED"
-    )
-
-    logging.info(
-        "New Tamil news: %s",
-        total
-    )
-
-    logging.info(
-        "================================"
-    )
+    logging.info("================================")
+    logging.info("TAMIL NEWS COLLECTION COMPLETED")
+    logging.info("New Tamil news: %s", total)
+    logging.info("================================")
 
 
 if __name__ == "__main__":
