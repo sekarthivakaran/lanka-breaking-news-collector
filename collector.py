@@ -1,3 +1,4 @@
+
 import os
 import json
 import hashlib
@@ -11,6 +12,10 @@ import feedparser
 import firebase_admin
 
 from firebase_admin import credentials, firestore
+from google.api_core.exceptions import (
+    AlreadyExists,
+    ResourceExhausted
+)
 from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -118,7 +123,6 @@ def is_unwanted_footer(text, source=""):
     if not value:
         return True
 
-    # Yarlosai website introduction/footer
     yarlosai_markers = [
         "இயல், இசை, நாடகம்",
         "நான்காம் தமிழான கணினித் தமிழ்",
@@ -127,13 +131,9 @@ def is_unwanted_footer(text, source=""):
         "யாழ்ஓசை"
     ]
 
-    if any(
-        marker in value
-        for marker in yarlosai_markers
-    ):
+    if any(marker in value for marker in yarlosai_markers):
         return True
 
-    # Jaffna Zone branding and promotional text
     jaffna_markers = [
         "jaffna breaking news",
         "jaffna zone",
@@ -141,13 +141,9 @@ def is_unwanted_footer(text, source=""):
         "jaffna breaking news 24x7"
     ]
 
-    if any(
-        marker in lower
-        for marker in jaffna_markers
-    ):
+    if any(marker in lower for marker in jaffna_markers):
         return True
 
-    # Common website footer / promotional text
     common_markers = [
         "subscribe to our newsletter",
         "follow us on",
@@ -169,15 +165,9 @@ def is_unwanted_footer(text, source=""):
         "விளம்பரம்"
     ]
 
-    if any(
-        marker in lower
-        for marker in common_markers
-    ):
+    if any(marker in lower for marker in common_markers):
         return True
 
-    # Tamilwin: trailing location lists
-    # Example: Jaffna, Scarborough, Canada,
-    # Germany, United Kingdom etc.
     if source.lower() == "tamilwin":
 
         location_markers = [
@@ -205,8 +195,6 @@ def is_unwanted_footer(text, source=""):
 
         comma_count = value.count(",")
 
-        # Only remove paragraphs that look like
-        # a location directory, not ordinary news.
         if matches >= 3 and comma_count >= 3:
             return True
 
@@ -222,11 +210,7 @@ def clean_article_content(content, source=""):
     if not content:
         return ""
 
-    # Split paragraphs
-    paragraphs = re.split(
-        r"\n+",
-        content
-    )
+    paragraphs = re.split(r"\n+", content)
 
     cleaned = []
 
@@ -237,18 +221,15 @@ def clean_article_content(content, source=""):
         if not paragraph:
             continue
 
-        # Remove source footer paragraphs
-        if is_unwanted_footer(
-            paragraph,
-            source
-        ):
+        if is_unwanted_footer(paragraph, source):
+
             logging.info(
                 "Removed unwanted footer from %s",
                 source
             )
+
             break
 
-        # Remove very short website labels
         if paragraph.lower() in [
             "jaffna breaking news 24x7",
             "jaffna zone",
@@ -260,8 +241,6 @@ def clean_article_content(content, source=""):
 
     result = "\n\n".join(cleaned).strip()
 
-    # Remove unwanted branding appearing at
-    # the end of the complete content.
     result = re.sub(
         r"(?:Jaffna\s+Breaking\s+News\s*24x7|Jaffna\s+Zone)\s*$",
         "",
@@ -312,9 +291,7 @@ def initialize_firebase():
 
         service_account = json.loads(key)
 
-        cred = credentials.Certificate(
-            service_account
-        )
+        cred = credentials.Certificate(service_account)
 
         firebase_admin.initialize_app(cred)
 
@@ -514,7 +491,6 @@ def get_article_content(url, source=""):
         "html.parser"
     )
 
-    # Remove unwanted HTML sections
     for tag in soup([
         "script",
         "style",
@@ -530,7 +506,6 @@ def get_article_content(url, source=""):
     ]):
         tag.decompose()
 
-    # Remove common advertisement / widget blocks
     for element in soup.find_all(
         class_=re.compile(
             r"advert|social|share|related|sidebar|footer|widget|popular|location",
@@ -560,14 +535,13 @@ def get_article_content(url, source=""):
         if len(paragraph_text) < 25:
             continue
 
-        if is_unwanted_footer(
-            paragraph_text,
-            source
-        ):
+        if is_unwanted_footer(paragraph_text, source):
+
             logging.info(
                 "Stopped at footer paragraph: %s",
                 source
             )
+
             break
 
         if paragraph_text in seen:
@@ -583,7 +557,6 @@ def get_article_content(url, source=""):
         source
     )
 
-    # Use meta description only if no proper content exists
     if len(content) < 80:
 
         description = soup.find(
@@ -602,121 +575,6 @@ def get_article_content(url, source=""):
 
 
 # ==================================================
-# REMOVE SOURCE PREFIX FROM OLD TITLES
-# ==================================================
-
-def remove_source_prefix_from_old_titles(db):
-
-    logging.info("Starting old title cleanup...")
-
-    for doc in db.collection("news").stream():
-
-        data = doc.to_dict() or {}
-
-        title = clean_text(
-            data.get("title_ta", "")
-        )
-
-        source = clean_text(
-            data.get("source_name", "")
-        )
-
-        if not title or not source:
-            continue
-
-        pattern = (
-            r"^" + re.escape(source) +
-            r"\s*[-–—:|]\s*"
-        )
-
-        new_title = re.sub(
-            pattern,
-            "",
-            title,
-            count=1,
-            flags=re.IGNORECASE
-        ).strip()
-
-        if new_title and new_title != title:
-
-            doc.reference.update({
-                "title_ta": new_title
-            })
-
-
-
-# ==================================================
-# CLEAN OLD FIREBASE NEWS CONTENT
-# ==================================================
-
-def clean_old_news_content(db):
-
-    logging.info("Starting old news content cleanup...")
-
-    updated = 0
-    batch = db.batch()
-    batch_count = 0
-
-    try:
-        query = (
-            db.collection("news")
-            .order_by("__name__")
-            .limit(100)
-        )
-
-        docs = query.stream()
-
-        for doc in docs:
-
-            data = doc.to_dict() or {}
-
-            content = data.get("content_ta", "")
-            source = data.get("source_name", "")
-
-            if not content or not isinstance(content, str):
-                continue
-
-            cleaned = clean_article_content(
-                content,
-                source
-            )
-
-            if cleaned and cleaned != content.strip():
-
-                batch.update(
-                    doc.reference,
-                    {"content_ta": cleaned}
-                )
-
-                updated += 1
-                batch_count += 1
-
-                logging.info(
-                    "Cleaned old news: %s",
-                    data.get("title_ta", "")[:80]
-                )
-
-                if batch_count >= 400:
-                    batch.commit()
-                    batch = db.batch()
-                    batch_count = 0
-
-        if batch_count > 0:
-            batch.commit()
-
-        logging.info(
-            "Old content cleanup completed. Updated: %s",
-            updated
-        )
-
-    except Exception as e:
-        logging.error(
-            "Old news cleanup failed: %s",
-            e
-        )
-
-
-# ==================================================
 # SAVE NEWS IN FIRESTORE
 # ==================================================
 
@@ -729,6 +587,7 @@ def save_news(db, source, title, content, url):
 
     source_clean = clean_text(source)
 
+    # Remove source prefix from new titles
     if source_clean:
 
         title = re.sub(
@@ -746,6 +605,7 @@ def save_news(db, source, title, content, url):
     if len(title) < 5:
         return False
 
+    # Tamil-only headline
     if not has_tamil(title):
 
         logging.info(
@@ -765,87 +625,10 @@ def save_news(db, source, title, content, url):
         .document(document_id)
     )
 
-    existing_snapshot = reference.get()
-
-    if existing_snapshot.exists:
-
-        existing_data = (
-            existing_snapshot.to_dict() or {}
-        )
-
-        existing_title = clean_text(
-            existing_data.get("title_ta", "")
-        )
-
-        old_content = existing_data.get(
-            "content_ta",
-            ""
-        )
-
-        updates = {}
-
-        if not existing_data.get("timestamp"):
-            updates["timestamp"] = (
-                firestore.SERVER_TIMESTAMP
-            )
-
-        if "title_si" in existing_data:
-            updates["title_si"] = firestore.DELETE_FIELD
-
-        if "content_si" in existing_data:
-            updates["content_si"] = firestore.DELETE_FIELD
-
-        if (
-            existing_title
-            and is_truncated_title(existing_title)
-            and not is_truncated_title(title)
-            and len(title) > len(existing_title)
-        ):
-            updates["title_ta"] = title
-
-        elif not existing_title:
-            updates["title_ta"] = title
-
-        # Clean and update existing article content
-        # This repairs old footer text too.
-        cleaned_old_content = clean_article_content(
-            old_content,
-            source
-        )
-
-        if cleaned_old_content != str(old_content or "").strip():
-
-            updates["content_ta"] = cleaned_old_content
-
-        elif not old_content and content:
-
-            updates["content_ta"] = content
-
-        if updates:
-
-            reference.update(updates)
-
-            logging.info(
-                "Existing news cleaned/updated: %s",
-                title
-            )
-
-        else:
-
-            logging.info(
-                "Already exists: %s",
-                existing_title or title
-            )
-
-        return False
-
     news_data = {
         "title_ta": title,
         "content_ta": content,
-        "title_si": firestore.DELETE_FIELD,
-        "content_si": firestore.DELETE_FIELD,
         "category": "breaking",
-        "province": "All Provinces",
         "source_name": source,
         "source_url": url,
         "active": True,
@@ -853,17 +636,36 @@ def save_news(db, source, title, content, url):
         "timestamp": firestore.SERVER_TIMESTAMP
     }
 
-    reference.set(
-        news_data,
-        merge=True
-    )
+    try:
 
-    logging.info(
-        "Saved Tamil news: %s",
-        title
-    )
+        # Atomic create:
+        # No preliminary reference.get() read.
+        # Existing document IDs cannot be overwritten.
+        reference.create(news_data)
 
-    return True
+        logging.info(
+            "Saved Tamil news: %s",
+            title
+        )
+
+        return True
+
+    except AlreadyExists:
+
+        logging.info(
+            "Already exists: %s",
+            title
+        )
+
+        return False
+
+    except ResourceExhausted:
+
+        logging.error(
+            "Firestore quota exceeded while saving news."
+        )
+
+        raise
 
 
 # ==================================================
@@ -922,6 +724,7 @@ def collect_rss(db, source_name, feed_url):
             )
 
             if not content or not has_tamil(content):
+
                 content = clean_article_content(
                     summary,
                     source_name
@@ -946,6 +749,9 @@ def collect_rss(db, source_name, feed_url):
         )
 
         return count
+
+    except ResourceExhausted:
+        raise
 
     except Exception as error:
 
@@ -974,7 +780,7 @@ def collect_html_news(
         "html.parser"
     )
 
-    base_do = (
+    base_domain = (
         urlparse(home_url)
         .netloc
         .lower()
@@ -983,6 +789,7 @@ def collect_html_news(
 
     saved = 0
     checked = set()
+    examined = 0
 
     ignored_titles = [
         "சமீபத்திய செய்திகள்",
@@ -1052,13 +859,13 @@ def collect_html_news(
 
         parsed = urlparse(article_url)
 
-        article_do = (
+        article_domain = (
             parsed.netloc
             .lower()
             .replace("www.", "")
         )
 
-        if article_do != base_do:
+        if article_domain != base_domain:
             continue
 
         if article_url in checked:
@@ -1088,6 +895,12 @@ def collect_html_news(
             ".xml"
         )):
             continue
+
+        examined += 1
+
+        # Limit article checks to avoid excessive requests
+        if examined > 20:
+            break
 
         title = get_full_article_title(
             article_url,
@@ -1146,10 +959,12 @@ def collect_source(
     html = get_page(home_url)
 
     if not html:
+
         logging.warning(
             "Cannot access source: %s",
             source_name
         )
+
         return 0
 
     feeds = discover_feeds(
@@ -1184,62 +999,167 @@ def collect_source(
 
 
 # ==================================================
-# REMOVE OLD SINHALA NEWS
+# OPTIONAL OLD NEWS CLEANUP
 # ==================================================
+# These functions are intentionally NOT called by main().
+# Run maintenance separately only when needed.
+# Do not run a full collection scan every hour.
+
+
+def remove_source_prefix_from_old_titles(db):
+
+    logging.info("Starting old title cleanup...")
+
+    updated = 0
+
+    try:
+
+        for doc in db.collection("news").limit(100).stream():
+
+            data = doc.to_dict() or {}
+
+            title = clean_text(
+                data.get("title_ta", "")
+            )
+
+            source = clean_text(
+                data.get("source_name", "")
+            )
+
+            if not title or not source:
+                continue
+
+            pattern = (
+                r"^" + re.escape(source) +
+                r"\s*[-–—:|]\s*"
+            )
+
+            new_title = re.sub(
+                pattern,
+                "",
+                title,
+                count=1,
+                flags=re.IGNORECASE
+            ).strip()
+
+            if new_title and new_title != title:
+
+                doc.reference.update({
+                    "title_ta": new_title
+                })
+
+                updated += 1
+
+        logging.info(
+            "Old title cleanup completed. Updated: %s",
+            updated
+        )
+
+    except ResourceExhausted:
+
+        logging.error(
+            "Quota exceeded during old title cleanup."
+        )
+
+        raise
+
+
+def clean_old_news_content(db):
+
+    logging.info("Starting old content cleanup...")
+
+    updated = 0
+
+    try:
+
+        for doc in db.collection("news").limit(100).stream():
+
+            data = doc.to_dict() or {}
+
+            content = data.get("content_ta", "")
+            source = data.get("source_name", "")
+
+            if not content or not isinstance(content, str):
+                continue
+
+            cleaned = clean_article_content(
+                content,
+                source
+            )
+
+            if cleaned and cleaned != content.strip():
+
+                doc.reference.update({
+                    "content_ta": cleaned
+                })
+
+                updated += 1
+
+        logging.info(
+            "Old content cleanup completed. Updated: %s",
+            updated
+        )
+
+    except ResourceExhausted:
+
+        logging.error(
+            "Quota exceeded during old content cleanup."
+        )
+
+        raise
+
 
 def remove_old_sinhala_news(db):
-
-    deleted = 0
-    batch = db.batch()
-    count = 0
 
     logging.info(
         "Starting old Sinhala news cleanup..."
     )
 
-    for doc in db.collection("news").stream():
+    deleted = 0
 
-        data = doc.to_dict() or {}
+    try:
 
-        title = str(data.get("title_ta") or "")
-        content = str(data.get("content_ta") or "")
-        title_si = str(data.get("title_si") or "")
-        content_si = str(data.get("content_si") or "")
+        for doc in db.collection("news").limit(100).stream():
 
-        texts = [
-            title,
-            content,
-            title_si,
-            content_si
-        ]
+            data = doc.to_dict() or {}
 
-        has_sinhala = any(
-            "\u0D80" <= char <= "\u0DFF"
-            for value in texts
-            for char in value
+            title = str(data.get("title_ta") or "")
+            content = str(data.get("content_ta") or "")
+
+            title_si = str(data.get("title_si") or "")
+            content_si = str(data.get("content_si") or "")
+
+            texts = [
+                title,
+                content,
+                title_si,
+                content_si
+            ]
+
+            has_sinhala = any(
+                "\u0D80" <= char <= "\u0DFF"
+                for value in texts
+                for char in value
+            )
+
+            if has_sinhala or not has_tamil(title):
+
+                doc.reference.delete()
+
+                deleted += 1
+
+        logging.info(
+            "Old Sinhala/non-Tamil news deleted: %s",
+            deleted
         )
 
-        if has_sinhala or not has_tamil(title):
+    except ResourceExhausted:
 
-            batch.delete(doc.reference)
+        logging.error(
+            "Quota exceeded during Sinhala cleanup."
+        )
 
-            deleted += 1
-            count += 1
-
-        if count >= 400:
-
-            batch.commit()
-
-            batch = db.batch()
-            count = 0
-
-    if count > 0:
-        batch.commit()
-
-    logging.info(
-        "Old Sinhala/non-Tamil news deleted: %s",
-        deleted
-    )
+        raise
 
 
 # ==================================================
@@ -1250,15 +1170,13 @@ def main():
 
     db = initialize_firebase()
 
-    # Run only if you still need Sinhala cleanup.
-    # After successful cleanup, keep this commented.
+    # IMPORTANT:
+    # Do not run old-news cleanup every hour.
+    # These are intentionally disabled.
+    #
     # remove_old_sinhala_news(db)
-
-    # Clean old Firebase news content
     # clean_old_news_content(db)
-
-    # Remove source names from old headlines
-    remove_source_prefix_from_old_titles(db)
+    # remove_source_prefix_from_old_titles(db)
 
     total = 0
 
@@ -1274,6 +1192,15 @@ def main():
 
             total += count
 
+        except ResourceExhausted:
+
+            logging.error(
+                "Firestore quota exceeded. "
+                "Stopping collector to avoid more requests."
+            )
+
+            break
+
         except Exception as error:
 
             logging.exception(
@@ -1287,6 +1214,10 @@ def main():
     logging.info("New Tamil news: %s", total)
     logging.info("================================")
 
+
+# ==================================================
+# RUN
+# ==================================================
 
 if __name__ == "__main__":
     main()
