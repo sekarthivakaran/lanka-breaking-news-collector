@@ -11,11 +11,8 @@ import requests
 import feedparser
 import firebase_admin
 
-from firebase_admin import credentials, firestore
-from google.api_core.exceptions import (
-    AlreadyExists,
-    ResourceExhausted
-)
+from firebase_admin import credentials, firestore, messaging
+from google.api_core.exceptions import AlreadyExists, ResourceExhausted
 from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -73,7 +70,6 @@ retry_strategy = Retry(
 )
 
 adapter = HTTPAdapter(max_retries=retry_strategy)
-
 SESSION.mount("https://", adapter)
 SESSION.mount("http://", adapter)
 
@@ -104,15 +100,11 @@ def clean_text(text):
         "html.parser"
     ).get_text(" ", strip=True)
 
-    return re.sub(
-        r"\s+",
-        " ",
-        text
-    ).strip()
+    return re.sub(r"\s+", " ", text).strip()
 
 
 # ==================================================
-# REMOVE SOURCE FOOTERS / ADVERTISEMENTS
+# REMOVE UNWANTED FOOTERS
 # ==================================================
 
 def is_unwanted_footer(text, source=""):
@@ -171,21 +163,11 @@ def is_unwanted_footer(text, source=""):
     if source.lower() == "tamilwin":
 
         location_markers = [
-            "sri lanka",
-            "india",
-            "canada",
-            "germany",
-            "france",
-            "switzerland",
-            "united kingdom",
-            "united states",
-            "nigeria",
-            "scarborough",
-            "birmingham",
-            "wembley",
-            "paris",
-            "neuss",
-            "freiburg"
+            "sri lanka", "india", "canada", "germany",
+            "france", "switzerland", "united kingdom",
+            "united states", "nigeria", "scarborough",
+            "birmingham", "wembley", "paris",
+            "neuss", "freiburg"
         ]
 
         matches = sum(
@@ -193,9 +175,7 @@ def is_unwanted_footer(text, source=""):
             if marker in lower
         )
 
-        comma_count = value.count(",")
-
-        if matches >= 3 and comma_count >= 3:
+        if matches >= 3 and value.count(",") >= 3:
             return True
 
     return False
@@ -211,7 +191,6 @@ def clean_article_content(content, source=""):
         return ""
 
     paragraphs = re.split(r"\n+", content)
-
     cleaned = []
 
     for paragraph in paragraphs:
@@ -222,12 +201,6 @@ def clean_article_content(content, source=""):
             continue
 
         if is_unwanted_footer(paragraph, source):
-
-            logging.info(
-                "Removed unwanted footer from %s",
-                source
-            )
-
             break
 
         if paragraph.lower() in [
@@ -252,7 +225,7 @@ def clean_article_content(content, source=""):
 
 
 # ==================================================
-# CHECK TRUNCATED TITLE
+# TITLE CLEANUP
 # ==================================================
 
 def is_truncated_title(title):
@@ -280,7 +253,7 @@ def remove_trailing_ellipsis(title):
 
 
 # ==================================================
-# FIREBASE
+# FIREBASE INITIALIZATION
 # ==================================================
 
 def initialize_firebase():
@@ -288,7 +261,6 @@ def initialize_firebase():
     if not firebase_admin._apps:
 
         key = os.environ["FIREBASE_SERVICE_ACCOUNT"]
-
         service_account = json.loads(key)
 
         cred = credentials.Certificate(service_account)
@@ -307,6 +279,42 @@ def make_id(url):
     return hashlib.sha256(
         url.encode("utf-8")
     ).hexdigest()
+
+
+# ==================================================
+# SEND PUSH NOTIFICATION
+# ==================================================
+
+def send_news_notification(title, content, document_id):
+
+    try:
+
+        message = messaging.Message(
+            data={
+                "title": str(title)[:200],
+                "body": str(content)[:180],
+                "news_id": str(document_id)
+            },
+            topic="all"
+        )
+
+        response = messaging.send(message)
+
+        logging.info(
+            "FCM notification sent successfully: %s",
+            response
+        )
+
+        return True
+
+    except Exception as error:
+
+        logging.error(
+            "FCM notification failed: %s",
+            error
+        )
+
+        return False
 
 
 # ==================================================
@@ -366,22 +374,14 @@ def get_full_article_title(url, fallback_title=""):
     if not html:
         return remove_trailing_ellipsis(fallback_title)
 
-    soup = BeautifulSoup(
-        html,
-        "html.parser"
-    )
+    soup = BeautifulSoup(html, "html.parser")
 
     candidates = []
 
-    og_title = soup.find(
-        "meta",
-        property="og:title"
-    )
+    og_title = soup.find("meta", property="og:title")
 
     if og_title:
-        candidates.append(
-            og_title.get("content", "")
-        )
+        candidates.append(og_title.get("content", ""))
 
     twitter_title = soup.find(
         "meta",
@@ -389,14 +389,9 @@ def get_full_article_title(url, fallback_title=""):
     )
 
     if twitter_title:
-        candidates.append(
-            twitter_title.get("content", "")
-        )
+        candidates.append(twitter_title.get("content", ""))
 
-    for heading in soup.find_all(
-        ["h1", "h2"],
-        limit=5
-    ):
+    for heading in soup.find_all(["h1", "h2"], limit=5):
         candidates.append(
             heading.get_text(" ", strip=True)
         )
@@ -439,31 +434,21 @@ def get_full_article_title(url, fallback_title=""):
 
 def discover_feeds(home_url, html):
 
-    soup = BeautifulSoup(
-        html,
-        "html.parser"
-    )
-
+    soup = BeautifulSoup(html, "html.parser")
     feeds = []
 
     for link in soup.find_all("link"):
 
-        feed_type = link.get(
-            "type",
-            ""
-        ).lower()
+        feed_type = link.get("type", "").lower()
 
         if "rss" in feed_type or "atom" in feed_type:
 
             href = link.get("href")
 
             if href:
-                feeds.append(
-                    urljoin(home_url, href)
-                )
+                feeds.append(urljoin(home_url, href))
 
     parsed = urlparse(home_url)
-
     base = f"{parsed.scheme}://{parsed.netloc}"
 
     feeds.extend([
@@ -486,23 +471,12 @@ def get_article_content(url, source=""):
     if not html:
         return ""
 
-    soup = BeautifulSoup(
-        html,
-        "html.parser"
-    )
+    soup = BeautifulSoup(html, "html.parser")
 
     for tag in soup([
-        "script",
-        "style",
-        "nav",
-        "header",
-        "footer",
-        "aside",
-        "form",
-        "iframe",
-        "noscript",
-        "button",
-        "svg"
+        "script", "style", "nav", "header", "footer",
+        "aside", "form", "iframe", "noscript",
+        "button", "svg"
     ]):
         tag.decompose()
 
@@ -514,11 +488,7 @@ def get_article_content(url, source=""):
     ):
         element.decompose()
 
-    article_area = (
-        soup.find("article")
-        or soup.body
-        or soup
-    )
+    article_area = soup.find("article") or soup.body or soup
 
     paragraphs = []
     seen = set()
@@ -529,19 +499,10 @@ def get_article_content(url, source=""):
             paragraph.get_text(" ", strip=True)
         )
 
-        if not paragraph_text:
-            continue
-
-        if len(paragraph_text) < 25:
+        if not paragraph_text or len(paragraph_text) < 25:
             continue
 
         if is_unwanted_footer(paragraph_text, source):
-
-            logging.info(
-                "Stopped at footer paragraph: %s",
-                source
-            )
-
             break
 
         if paragraph_text in seen:
@@ -552,10 +513,7 @@ def get_article_content(url, source=""):
 
     content = "\n\n".join(paragraphs[:15])
 
-    content = clean_article_content(
-        content,
-        source
-    )
+    content = clean_article_content(content, source)
 
     if len(content) < 80:
 
@@ -575,7 +533,7 @@ def get_article_content(url, source=""):
 
 
 # ==================================================
-# SAVE NEWS IN FIRESTORE
+# SAVE NEWS + SEND NOTIFICATION
 # ==================================================
 
 def save_news(db, source, title, content, url):
@@ -584,10 +542,8 @@ def save_news(db, source, title, content, url):
         return False
 
     title = clean_text(title)
-
     source_clean = clean_text(source)
 
-    # Remove source prefix from new titles
     if source_clean:
 
         title = re.sub(
@@ -605,7 +561,6 @@ def save_news(db, source, title, content, url):
     if len(title) < 5:
         return False
 
-    # Tamil-only headline
     if not has_tamil(title):
 
         logging.info(
@@ -638,9 +593,7 @@ def save_news(db, source, title, content, url):
 
     try:
 
-        # Atomic create:
-        # No preliminary reference.get() read.
-        # Existing document IDs cannot be overwritten.
+        # Save only if this document is new.
         reference.create(news_data)
 
         logging.info(
@@ -648,12 +601,19 @@ def save_news(db, source, title, content, url):
             title
         )
 
+        # Send notification only after successful save.
+        send_news_notification(
+            title,
+            content,
+            document_id
+        )
+
         return True
 
     except AlreadyExists:
 
         logging.info(
-            "Already exists: %s",
+            "Already exists. No notification: %s",
             title
         )
 
@@ -686,9 +646,7 @@ def collect_rss(db, source_name, feed_url):
 
         response.raise_for_status()
 
-        feed = feedparser.parse(
-            response.content
-        )
+        feed = feedparser.parse(response.content)
 
         if not feed.entries:
             return 0
@@ -724,7 +682,6 @@ def collect_rss(db, source_name, feed_url):
             )
 
             if not content or not has_tamil(content):
-
                 content = clean_article_content(
                     summary,
                     source_name
@@ -768,17 +725,9 @@ def collect_rss(db, source_name, feed_url):
 # COLLECT HTML NEWS
 # ==================================================
 
-def collect_html_news(
-    db,
-    source_name,
-    home_url,
-    html
-):
+def collect_html_news(db, source_name, home_url, html):
 
-    soup = BeautifulSoup(
-        html,
-        "html.parser"
-    )
+    soup = BeautifulSoup(html, "html.parser")
 
     base_domain = (
         urlparse(home_url)
@@ -812,23 +761,12 @@ def collect_html_news(
     ]
 
     ignored_paths = [
-        "/category/",
-        "/tag/",
-        "/author/",
-        "/page/",
-        "/feed",
-        "/rss",
-        "/search",
-        "/contact",
-        "/about",
-        "/login",
-        "/register"
+        "/category/", "/tag/", "/author/", "/page/",
+        "/feed", "/rss", "/search", "/contact",
+        "/about", "/login", "/register"
     ]
 
-    for a in soup.find_all(
-        "a",
-        href=True
-    ):
+    for a in soup.find_all("a", href=True):
 
         original_title = clean_text(
             a.get_text(" ", strip=True)
@@ -848,14 +786,8 @@ def collect_html_news(
         ):
             continue
 
-        article_url = urljoin(
-            home_url,
-            a["href"]
-        )
-
-        article_url = urldefrag(
-            article_url
-        )[0]
+        article_url = urljoin(home_url, a["href"])
+        article_url = urldefrag(article_url)[0]
 
         parsed = urlparse(article_url)
 
@@ -878,27 +810,17 @@ def collect_html_news(
         if not path or path == "/":
             continue
 
-        if any(
-            item in path
-            for item in ignored_paths
-        ):
+        if any(item in path for item in ignored_paths):
             continue
 
         if path.endswith((
-            ".jpg",
-            ".jpeg",
-            ".png",
-            ".webp",
-            ".pdf",
-            ".mp4",
-            ".mp3",
-            ".xml"
+            ".jpg", ".jpeg", ".png", ".webp",
+            ".pdf", ".mp4", ".mp3", ".xml"
         )):
             continue
 
         examined += 1
 
-        # Limit article checks to avoid excessive requests
         if examined > 20:
             break
 
@@ -943,16 +865,9 @@ def collect_html_news(
 # COLLECT EACH SOURCE
 # ==================================================
 
-def collect_source(
-    db,
-    source_name,
-    home_url
-):
+def collect_source(db, source_name, home_url):
 
-    logging.info(
-        "Checking source: %s",
-        source_name
-    )
+    logging.info("Checking source: %s", source_name)
 
     total = 0
 
@@ -967,10 +882,7 @@ def collect_source(
 
         return 0
 
-    feeds = discover_feeds(
-        home_url,
-        html
-    )
+    feeds = discover_feeds(home_url, html)
 
     for feed_url in feeds:
 
@@ -999,184 +911,12 @@ def collect_source(
 
 
 # ==================================================
-# OPTIONAL OLD NEWS CLEANUP
-# ==================================================
-# These functions are intentionally NOT called by main().
-# Run maintenance separately only when needed.
-# Do not run a full collection scan every hour.
-
-
-def remove_source_prefix_from_old_titles(db):
-
-    logging.info("Starting old title cleanup...")
-
-    updated = 0
-
-    try:
-
-        for doc in db.collection("news").limit(100).stream():
-
-            data = doc.to_dict() or {}
-
-            title = clean_text(
-                data.get("title_ta", "")
-            )
-
-            source = clean_text(
-                data.get("source_name", "")
-            )
-
-            if not title or not source:
-                continue
-
-            pattern = (
-                r"^" + re.escape(source) +
-                r"\s*[-–—:|]\s*"
-            )
-
-            new_title = re.sub(
-                pattern,
-                "",
-                title,
-                count=1,
-                flags=re.IGNORECASE
-            ).strip()
-
-            if new_title and new_title != title:
-
-                doc.reference.update({
-                    "title_ta": new_title
-                })
-
-                updated += 1
-
-        logging.info(
-            "Old title cleanup completed. Updated: %s",
-            updated
-        )
-
-    except ResourceExhausted:
-
-        logging.error(
-            "Quota exceeded during old title cleanup."
-        )
-
-        raise
-
-
-def clean_old_news_content(db):
-
-    logging.info("Starting old content cleanup...")
-
-    updated = 0
-
-    try:
-
-        for doc in db.collection("news").limit(100).stream():
-
-            data = doc.to_dict() or {}
-
-            content = data.get("content_ta", "")
-            source = data.get("source_name", "")
-
-            if not content or not isinstance(content, str):
-                continue
-
-            cleaned = clean_article_content(
-                content,
-                source
-            )
-
-            if cleaned and cleaned != content.strip():
-
-                doc.reference.update({
-                    "content_ta": cleaned
-                })
-
-                updated += 1
-
-        logging.info(
-            "Old content cleanup completed. Updated: %s",
-            updated
-        )
-
-    except ResourceExhausted:
-
-        logging.error(
-            "Quota exceeded during old content cleanup."
-        )
-
-        raise
-
-
-def remove_old_sinhala_news(db):
-
-    logging.info(
-        "Starting old Sinhala news cleanup..."
-    )
-
-    deleted = 0
-
-    try:
-
-        for doc in db.collection("news").limit(100).stream():
-
-            data = doc.to_dict() or {}
-
-            title = str(data.get("title_ta") or "")
-            content = str(data.get("content_ta") or "")
-
-            title_si = str(data.get("title_si") or "")
-            content_si = str(data.get("content_si") or "")
-
-            texts = [
-                title,
-                content,
-                title_si,
-                content_si
-            ]
-
-            has_sinhala = any(
-                "\u0D80" <= char <= "\u0DFF"
-                for value in texts
-                for char in value
-            )
-
-            if has_sinhala or not has_tamil(title):
-
-                doc.reference.delete()
-
-                deleted += 1
-
-        logging.info(
-            "Old Sinhala/non-Tamil news deleted: %s",
-            deleted
-        )
-
-    except ResourceExhausted:
-
-        logging.error(
-            "Quota exceeded during Sinhala cleanup."
-        )
-
-        raise
-
-
-# ==================================================
 # MAIN
 # ==================================================
 
 def main():
 
     db = initialize_firebase()
-
-    # IMPORTANT:
-    # Do not run old-news cleanup every hour.
-    # These are intentionally disabled.
-    #
-    # remove_old_sinhala_news(db)
-    # clean_old_news_content(db)
-    # remove_source_prefix_from_old_titles(db)
 
     total = 0
 
@@ -1196,7 +936,7 @@ def main():
 
             logging.error(
                 "Firestore quota exceeded. "
-                "Stopping collector to avoid more requests."
+                "Stopping collector."
             )
 
             break
