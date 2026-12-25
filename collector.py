@@ -644,51 +644,76 @@ def remove_source_prefix_from_old_titles(db):
             })
 
 
+
 # ==================================================
 # CLEAN OLD FIREBASE NEWS CONTENT
 # ==================================================
 
 def clean_old_news_content(db):
 
-    logging.info(
-        "Starting old news content cleanup..."
-    )
+    logging.info("Starting old news content cleanup...")
 
     updated = 0
+    batch = db.batch()
+    batch_count = 0
 
-    for doc in db.collection("news").stream():
-
-        data = doc.to_dict() or {}
-
-        content = data.get("content_ta", "")
-
-        source = data.get("source_name", "")
-
-        if not content:
-            continue
-
-        cleaned = clean_article_content(
-            content,
-            source
+    try:
+        query = (
+            db.collection("news")
+            .order_by("__name__")
+            .limit(100)
         )
 
-        if cleaned and cleaned != content.strip():
+        docs = query.stream()
 
-            doc.reference.update({
-                "content_ta": cleaned
-            })
+        for doc in docs:
 
-            updated += 1
+            data = doc.to_dict() or {}
 
-            logging.info(
-                "Cleaned old news: %s",
-                data.get("title_ta", "")[:80]
+            content = data.get("content_ta", "")
+            source = data.get("source_name", "")
+
+            if not content or not isinstance(content, str):
+                continue
+
+            cleaned = clean_article_content(
+                content,
+                source
             )
 
-    logging.info(
-        "Old content cleanup completed. Updated: %s",
-        updated
-    )
+            if cleaned and cleaned != content.strip():
+
+                batch.update(
+                    doc.reference,
+                    {"content_ta": cleaned}
+                )
+
+                updated += 1
+                batch_count += 1
+
+                logging.info(
+                    "Cleaned old news: %s",
+                    data.get("title_ta", "")[:80]
+                )
+
+                if batch_count >= 400:
+                    batch.commit()
+                    batch = db.batch()
+                    batch_count = 0
+
+        if batch_count > 0:
+            batch.commit()
+
+        logging.info(
+            "Old content cleanup completed. Updated: %s",
+            updated
+        )
+
+    except Exception as e:
+        logging.error(
+            "Old news cleanup failed: %s",
+            e
+        )
 
 
 # ==================================================
