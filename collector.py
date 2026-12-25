@@ -1230,7 +1230,7 @@ def main():
     # remove_old_sinhala_news(db)
 
     # Clean old Firebase news content
-    clean_old_news_content(db)
+    # clean_old_news_content(db)
 
     # Remove source names from old headlines
     remove_source_prefix_from_old_titles(db)
