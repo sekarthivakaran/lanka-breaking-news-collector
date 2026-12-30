@@ -3,8 +3,7 @@ name: Lanka Breaking News Automatic Collector
 on:
   workflow_dispatch:
   schedule:
-    - cron: "*/10 * * * *"
-
+  - cron: '0 * * * *'
 jobs:
   collect-news:
     runs-on: ubuntu-latest
