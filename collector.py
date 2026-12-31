@@ -36,6 +36,7 @@ SOURCES = [
     ("Tamilwin", "https://tamilwin.com/local-news"),
     ("IBC Tamil", "https://ibctamil.com/"),
     ("Jaffna Zone", "https://jaffnazone.com/"),
+    ("News21", "https://www.news21.lk/"),
     ("Yarlosai", "https://yarlosai.com/")
 ]
 
@@ -905,6 +906,20 @@ def collect_source(db, source_name, home_url):
     logging.info("Checking source: %s", source_name)
 
     total = 0
+        if source_name == "News21":
+
+        total = collect_rss(
+            db,
+            source_name,
+            "https://www.news21.lk/rss/category/sri-lanka-tamil-news"
+        )
+
+        logging.info(
+            "Total collected from News21 RSS: %s",
+            total
+        )
+
+        return total
 
     html = get_page(home_url)
 
