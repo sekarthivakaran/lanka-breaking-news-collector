@@ -160,6 +160,17 @@ def is_unwanted_footer(text, source=""):
     if any(marker in lower for marker in common_markers):
         return True
 
+    # IBC Tamil pages append unrelated obituary notices after the news story.
+    if source.strip().lower() == "ibc tamil":
+        ibc_obituary_markers = [
+            "துயர் பகிர்வு",
+            "மரண அறிவித்தல்",
+            "நினைவஞ்சலி"
+        ]
+
+        if any(marker in value for marker in ibc_obituary_markers):
+            return True
+
     if source.lower() == "tamilwin":
 
         location_markers = [
@@ -250,6 +261,23 @@ def remove_trailing_ellipsis(title):
         title or "",
         flags=re.IGNORECASE
     ).strip()
+
+
+def clean_source_title(title, url=""):
+
+    title = clean_text(title)
+    host = urlparse(url).netloc.lower().replace("www.", "")
+
+    # Remove only the trailing Jaffna Zone site branding.
+    if host == "jaffnazone.com":
+        title = re.sub(
+            r"\\s*[|–—-]\\s*(?:Jaffna\\s+Breaking\\s+News\\s*24x7|Jaffna\\s+Zone)\\s*$",
+            "",
+            title,
+            flags=re.IGNORECASE
+        ).strip()
+
+    return title
 
 
 # ==================================================
@@ -367,7 +395,7 @@ def get_page(url):
 
 def get_full_article_title(url, fallback_title=""):
 
-    fallback_title = clean_text(fallback_title)
+    fallback_title = clean_source_title(fallback_title, url)
 
     html = get_page(url)
 
@@ -405,7 +433,7 @@ def get_full_article_title(url, fallback_title=""):
 
     for candidate in candidates:
 
-        candidate = clean_text(candidate)
+        candidate = clean_source_title(candidate, url)
 
         if not candidate or not has_tamil(candidate):
             continue
@@ -425,7 +453,10 @@ def get_full_article_title(url, fallback_title=""):
     if complete:
         return max(complete, key=len)
 
-    return remove_trailing_ellipsis(fallback_title)
+    return clean_source_title(
+        remove_trailing_ellipsis(fallback_title),
+        url
+    )
 
 
 # ==================================================
@@ -499,11 +530,15 @@ def get_article_content(url, source=""):
             paragraph.get_text(" ", strip=True)
         )
 
-        if not paragraph_text or len(paragraph_text) < 25:
+        if not paragraph_text:
             continue
 
+        # Check stop markers before the length filter; section headings can be short.
         if is_unwanted_footer(paragraph_text, source):
             break
+
+        if len(paragraph_text) < 25:
+            continue
 
         if paragraph_text in seen:
             continue
@@ -541,7 +576,7 @@ def save_news(db, source, title, content, url):
     if not title or not url:
         return False
 
-    title = clean_text(title)
+    title = clean_source_title(title, url)
     source_clean = clean_text(source)
 
     if source_clean:
