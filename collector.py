@@ -901,12 +901,18 @@ def collect_html_news(db, source_name, home_url, html):
 # COLLECT EACH SOURCE
 # ==================================================
 
+# ==================================================
+# COLLECT EACH SOURCE
+# ==================================================
+
 def collect_source(db, source_name, home_url):
 
     logging.info("Checking source: %s", source_name)
 
     total = 0
-        if source_name == "News21":
+
+    # NEWS21 - SRI LANKA TAMIL RSS
+    if source_name == "News21":
 
         total = collect_rss(
             db,
