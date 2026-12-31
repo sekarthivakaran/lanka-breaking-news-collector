@@ -1,19 +1,21 @@
+```yaml
 name: Lanka Breaking News Automatic Collector
 
 on:
   workflow_dispatch:
   schedule:
-  - cron: '0 * * * *'
+    - cron: '0 * * * *'
+
 jobs:
   collect-news:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -26,3 +28,4 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
         run: |
           python collector.py
+```
