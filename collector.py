@@ -689,7 +689,7 @@ def collect_rss(db, source_name, feed_url):
 
         count = 0
 
-        for entry in feed.entries[:10]:
+        for entry in feed.entries[:20]:
 
             original_title = clean_text(
                 entry.get("title", "")
@@ -885,7 +885,7 @@ def collect_html_news(db, source_name, home_url, html):
         ):
             saved += 1
 
-        if saved >= 8:
+        if saved >= 15:
             break
 
     logging.info(
@@ -897,9 +897,7 @@ def collect_html_news(db, source_name, home_url, html):
     return saved
 
 
-# ==================================================
-# COLLECT EACH SOURCE
-# ==================================================
+
 
 # ==================================================
 # COLLECT EACH SOURCE
@@ -927,6 +925,7 @@ def collect_source(db, source_name, home_url):
 
         return total
 
+    # GET WEBSITE HOME PAGE
     html = get_page(home_url)
 
     if not html:
@@ -938,8 +937,10 @@ def collect_source(db, source_name, home_url):
 
         return 0
 
+    # DISCOVER RSS FEEDS
     feeds = discover_feeds(home_url, html)
 
+    # COLLECT FROM ALL RSS FEEDS
     for feed_url in feeds:
 
         total += collect_rss(
@@ -948,14 +949,15 @@ def collect_source(db, source_name, home_url):
             feed_url
         )
 
-    if total == 0:
+    # ALSO COLLECT HTML NEWS
+    html_total = collect_html_news(
+        db,
+        source_name,
+        home_url,
+        html
+    )
 
-        total += collect_html_news(
-            db,
-            source_name,
-            home_url,
-            html
-        )
+    total += html_total
 
     logging.info(
         "Total collected from %s: %s",
@@ -964,7 +966,6 @@ def collect_source(db, source_name, home_url):
     )
 
     return total
-
 
 # ==================================================
 # MAIN
